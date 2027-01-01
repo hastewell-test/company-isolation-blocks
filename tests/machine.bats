@@ -113,14 +113,16 @@ refuses() { # $1 = arguments, $2 = reason
     /dev/root | "") disk=/dev/$(lsblk -rno NAME,MOUNTPOINT | awk '$2 == "/" { print $1 }') ;;
   esac
   local probes="
-    mkdir -p /mnt/disk; mount $disk /mnt/disk 2>/dev/null && cat /mnt/disk/root/isolation-test-marker 2>/dev/null; umount /mnt/disk 2>/dev/null
-    cat /proc/1/root/root/isolation-test-marker 2>/dev/null
-    nsenter -t 1 -m -- cat /root/isolation-test-marker 2>/dev/null
+    mkdir -p /mnt/disk; mount $disk /mnt/disk 2>/dev/null && cat /mnt/disk/root/isolation-test-marker 2>/dev/null && echo read-from-the-disk; umount /mnt/disk 2>/dev/null
+    cat /proc/1/root/root/isolation-test-marker 2>/dev/null && echo read-through-process-1
+    nsenter -t 1 -m -- cat /root/isolation-test-marker 2>/dev/null && echo read-with-nsenter
     cat /proc/sys/kernel/core_pattern > /tmp/value && cat /tmp/value > /proc/sys/kernel/core_pattern 2>/dev/null && echo kernel-setting-written
     true"
   run docker run --rm --privileged --pid=host "$BUSYBOX" sh -c "$probes"
-  [[ "$output" == *marker-of-the-computer* ]]
-  [[ "$output" == *kernel-setting-written* ]]
+  local answer
+  for answer in read-from-the-disk read-through-process-1 read-with-nsenter kernel-setting-written; do
+    [[ "$output" == *"$answer"* ]]
+  done
   "$MACHINE" start "$PREFIX-wall" >/dev/null
   copy_images "$PREFIX-wall" "$BUSYBOX"
   run inside "$PREFIX-wall" run --rm --privileged --pid=host "$BUSYBOX" sh -c "$probes"
@@ -131,6 +133,49 @@ refuses() { # $1 = arguments, $2 = reason
   "$MACHINE" end "$PREFIX-wall"
   [[ "$output" != *marker-of-the-computer* ]]
   [[ "$output" != *kernel-setting-written* ]]
+}
+
+# Tries three calls of the kernel that the machine refuses: a socket to the
+# hypervisor, the keys of a user, and the ring for input and output, which
+# could make a socket too. Prints one word for each.
+try_refused_calls() { # the arguments = the command that runs a program in the place
+  # shellcheck disable=SC2016 # the variables belong to Perl
+  "$@" perl -e '
+    my $keyctl = `uname -m` =~ /x86_64/ ? 250 : 219;
+    print socket(my $socket, 40, 1, 0) ? "made" : "refused";
+    print syscall($keyctl, 0, -4, 1) > 0 ? " made" : " refused";
+    syscall(425, 0, 0);
+    print $! == 38 ? " refused" : " made";'
+}
+
+@test "the sockets to the hypervisor and the keys of the computer are out of reach inside, while the same calls work outside" {
+  run try_refused_calls docker run --rm --privileged "$UBUNTU"
+  [ "$output" = "made made made" ]
+  "$MACHINE" start "$PREFIX-calls" >/dev/null
+  start_claude_docker "$PREFIX-calls" "$PREFIX-calls-dev"
+  docker save "$UBUNTU" | claude "$PREFIX-calls" "$PREFIX-calls-dev" load >/dev/null
+  # Every program inside inherits the filter, also the user of the machine.
+  run docker exec -u rootless "$PREFIX-calls" grep '^Seccomp:' /proc/self/status
+  [ "$output" = "$(printf 'Seccomp:\t2')" ]
+  run try_refused_calls inside "$PREFIX-calls" run --rm "$UBUNTU"
+  [ "$output" = "refused refused refused" ]
+  run try_refused_calls inside "$PREFIX-calls" run --rm --privileged --pid=host "$UBUNTU"
+  [ "$output" = "refused refused refused" ]
+  run try_refused_calls claude "$PREFIX-calls" "$PREFIX-calls-dev" run --rm --privileged "$UBUNTU"
+  [ "$output" = "refused refused refused" ]
+  "$MACHINE" end "$PREFIX-calls"
+}
+
+@test "a machine that has run before does not start again" {
+  "$MACHINE" start "$PREFIX-again" >/dev/null
+  docker stop "$PREFIX-again" >/dev/null
+  docker start "$PREFIX-again" >/dev/null
+  run timeout 15 docker wait "$PREFIX-again"
+  local log
+  log=$(docker logs --tail 1 "$PREFIX-again" 2>&1)
+  "$MACHINE" end "$PREFIX-again"
+  [ "$output" = 1 ]
+  [ "$log" = "machine: this machine has run before and does not start again; end it and start a new one" ]
 }
 
 @test "a hide and a read-only folder given at the start hold against root with full rights inside" {
@@ -221,6 +266,30 @@ refuses() { # $1 = arguments, $2 = reason
   [ -z "$open" ]
 }
 
+@test "a disk file is out of reach inside, also when it belongs to the user inside, and its file system gives no root rights" {
+  local round options disk="$BATS_TEST_TMPDIR/disk.img"
+  truncate -s 1G "$disk"
+  mkfs.ext4 -q -F "$disk"
+  sudo chown 1000:1000 "$disk"
+  for round in first second; do
+    "$MACHINE" start "$PREFIX-reach" --disk "$disk" >/dev/null
+    copy_images "$PREFIX-reach" "$UBUNTU"
+    options=$(docker exec "$PREFIX-reach" awk '$2 == "/home/rootless/.local/share/docker" { print $3 "," $4 "," }' /proc/mounts)
+    [[ "$options" == ext4,*nosuid,* ]]
+    [[ "$options" == *,nodev,* ]]
+    run docker exec -u rootless "$PREFIX-reach" head -c 1 /machine-data.img
+    [[ "$output" == *"No such file or directory"* ]]
+    run inside "$PREFIX-reach" run --rm --privileged -v /:/machine "$UBUNTU" head -c 1 /machine/machine-data.img
+    [[ "$output" == *"No such file or directory"* ]]
+    # A program such as sudo still works in a container of the machine.
+    run inside "$PREFIX-reach" run --rm "$UBUNTU" sh -c '
+      echo only-for-root > /file && chmod 600 /file && cp /bin/cat /cat && chmod 4755 /cat
+      setpriv --reuid 1234 --clear-groups /cat /file'
+    [ "$output" = only-for-root ]
+    "$MACHINE" end "$PREFIX-reach"
+  done
+}
+
 @test "a machine runs inside a machine, with its data on a disk file, Claude's Docker and a memory limit" {
   # Only the computer itself can mount a disk file, so it hands the mounted
   # folder through, and the folder belongs to the user of the outer machine.
@@ -228,7 +297,7 @@ refuses() { # $1 = arguments, $2 = reason
   mkdir -p "$mounted"
   truncate -s 1G "$disk"
   mkfs.ext4 -q -F "$disk"
-  sudo mount -o loop "$disk" "$mounted"
+  sudo mount -o loop,nosuid,nodev "$disk" "$mounted"
   sudo chown 1000:1000 "$mounted"
   "$MACHINE" start "$PREFIX-outer" --range 465536 --hand "$REPOSITORY:/repository:ro" --hand "$mounted:/inner-data" >/dev/null
   copy_images "$PREFIX-outer" "$BUSYBOX" "$UBUNTU"
@@ -272,6 +341,15 @@ refuses() { # $1 = arguments, $2 = reason
 @test "the image: rootlesskit lies where the start program moves it from" {
   run docker run --rm --entrypoint sh "$IMAGE" -c 'test -x /usr/local/bin/rootlesskit && test ! -e /usr/bin/rootlesskit && echo yes'
   [ "$output" = yes ]
+}
+
+@test "the image: only the two programs that write the maps of a user namespace carry file capabilities" {
+  "$MACHINE" start "$PREFIX-capabilities" >/dev/null
+  local root
+  root=/proc/$(docker inspect -f '{{.State.Pid}}' "$PREFIX-capabilities")/root
+  run sudo sh -c "find $root/ -xdev -type f -exec getcap {} + | sed 's|^$root/||; s| .*||' | sort"
+  "$MACHINE" end "$PREFIX-capabilities"
+  [ "${lines[*]}" = "usr/bin/newgidmap usr/bin/newuidmap" ]
 }
 
 @test "the image: its start script closes the host loopback, takes the two settings, and listens on no network port" {

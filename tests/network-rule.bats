@@ -115,6 +115,25 @@ check_place() { # $1 = place
   [ "${lines[*]}" = "OPEN CLOSED CLOSED OPEN 1" ]
 }
 
+@test "on its own, the rule closes the gateway and its network, also outside the special ranges" {
+  docker network create --subnet 198.41.1.0/24 "$PREFIX-v4" >/dev/null
+  docker run -d --name "$PREFIX-beside" --network "$PREFIX-v4" --ip 198.41.1.9 "$BUSYBOX" httpd -f -p 80 -h /etc >/dev/null
+  run docker run --rm -u 0 --cap-add NET_ADMIN --network "$PREFIX-v4" -v "$RULE:/rule.sh:ro" --entrypoint sh "$IMAGE" -c "
+    $(reach_command 198.41.1.1 18080); $(reach_command 198.41.1.9 80)
+    /rule.sh >/dev/null || exit 1
+    $(reach_command 198.41.1.1 18080); $(reach_command 198.41.1.9 80)"
+  docker rm -f "$PREFIX-beside" >/dev/null
+  docker network rm "$PREFIX-v4" >/dev/null
+  [ "$status" -eq 0 ]
+  [ "${lines[*]}" = "OPEN OPEN CLOSED CLOSED" ]
+}
+
+@test "the rule stops with a reason when it cannot read the routes" {
+  run docker run --rm -u 0 --cap-add NET_ADMIN -v "$RULE:/rule.sh:ro" --entrypoint sh "$IMAGE" -c 'rm "$(command -v ip)"; /rule.sh'
+  [ "$status" -eq 1 ]
+  [ "$output" = "network-rule: the routes of this network namespace cannot be read, so its own networks cannot be closed" ]
+}
+
 @test "on its own, the rule closes the IPv6 gateway and its network" {
   local network
   for network in 2a01:4f8:ffff:1::/64 fd12:3456:789a:1::/64; do
@@ -158,8 +177,9 @@ check_place() { # $1 = place
   run docker exec -u rootless "$PREFIX-rule" iptables -F OUTPUT
   [ "$status" -ne 0 ]
   run inside "$PREFIX-rule" run --rm --privileged --pid=host "$BUSYBOX" sh -c \
-    'nsenter -t "$(pidof slirp4netns | cut -d" " -f1)" -n true 2>&1 && echo entered || echo refused'
-  [ "${lines[-1]}" = refused ]
+    'process=$(pidof slirp4netns | cut -d" " -f1); [ -d "/proc/$process/ns" ] && echo found
+    nsenter -t "$process" -n true 2>/dev/null && echo entered || echo refused'
+  [ "${lines[*]}" = "found refused" ]
   after=$(docker exec "$PREFIX-rule" iptables-save -t filter | grep -c '^-A')
   [ "$before" = "$after" ]
   [ "$(reach_from claude "$COMPUTER" 18080)" = CLOSED ]
