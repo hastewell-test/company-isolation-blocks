@@ -48,7 +48,7 @@ A running machine does not learn a new address. When the computer moves to anoth
 
 An opening to a proxy opens everything that the proxy forwards to, also closed addresses, and the rule cannot see that. So the proxy itself must refuse the addresses that have to stay out of reach.
 
-A few calls to the kernel are refused for everything inside, because they lead past the wall: sockets to a hypervisor, the keys that the kernel keeps for a user, and `io_uring`. An old program for 32-bit Intel processors that opens its connections with the call `socketcall` has no network inside. [How the blocks work](docs/how-it-works.md) explains why.
+A few calls to the kernel are refused for everything inside, because they lead past the wall: sockets to a hypervisor, the keys that the kernel keeps for a user, and `io_uring`. So most 32-bit programs for Intel processors have no network inside, because they open their connections with the call `socketcall`, which is refused too. [How the blocks work](docs/how-it-works.md) explains why.
 
 ## A Docker inside a container of the machine
 

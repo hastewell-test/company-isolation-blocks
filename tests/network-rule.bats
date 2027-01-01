@@ -35,17 +35,17 @@ setup_file() {
   docker run -d --name "$PREFIX-device" --network none "$BUSYBOX" httpd -f -p 80 -h /etc >/dev/null
   local process
   process=$(docker inspect -f '{{.State.Pid}}' "$PREFIX-device")
-  sudo ip link add "$PREFIX-v" type veth peer name eth0 netns "$process"
-  sudo ip addr add 198.41.2.1/24 dev "$PREFIX-v"
-  sudo ip addr add 2a01:4f8:ffff:2::1/64 dev "$PREFIX-v"
-  sudo ip link set "$PREFIX-v" up
-  sudo ip route add 198.41.3.0/24 dev "$PREFIX-v"
-  sudo ip -6 route add 2a01:4f8:ffff:3::/64 dev "$PREFIX-v"
+  sudo ip link add isolation-veth type veth peer name eth0 netns "$process"
+  sudo ip addr add 198.41.2.1/24 dev isolation-veth
+  sudo ip addr add 2a01:4f8:ffff:2::1/64 dev isolation-veth
+  sudo ip link set isolation-veth up
+  sudo ip route add 198.41.3.0/24 dev isolation-veth
+  sudo ip -6 route add 2a01:4f8:ffff:3::/64 dev isolation-veth
   sudo nsenter -t "$process" -n sh -c "ip addr add $BESIDE/24 dev eth0; ip addr add $ROUTED/32 dev eth0; ip link set eth0 up; ip route add default via 198.41.2.1"
   # A device from point to point, as a VPN has it, with a part of the internet.
-  sudo ip tuntap add "$PREFIX-p" mode tun
-  sudo ip link set "$PREFIX-p" up
-  sudo ip route add 198.41.4.0/24 dev "$PREFIX-p"
+  sudo ip tuntap add isolation-tun mode tun
+  sudo ip link set isolation-tun up
+  sudo ip route add 198.41.4.0/24 dev isolation-tun
   "$MACHINE" start "$PREFIX-rule" --open "tcp:18081@$COMPUTER" >/dev/null
   copy_images "$PREFIX-rule" "$BUSYBOX"
   start_claude_docker "$PREFIX-rule" "$PREFIX-dev"
@@ -54,7 +54,7 @@ setup_file() {
 teardown_file() {
   kill "$(cat "$LISTENERS/closed.pid")" "$(cat "$LISTENERS/open.pid")" 2>/dev/null || :
   local device
-  for device in "$PREFIX" "$PREFIX-v" "$PREFIX-p"; do sudo ip link del "$device" 2>/dev/null || :; done
+  for device in "$PREFIX" isolation-veth isolation-tun; do sudo ip link del "$device" 2>/dev/null || :; done
   remove_test_leftovers
 }
 

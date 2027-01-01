@@ -17,7 +17,7 @@ The machine container needs the full rights in two ways. The start program uses 
 Full rights switch off the filter that Docker puts on the calls to the kernel. So the machine container gets a filter of its own, `machine/system-calls.json`. Every program inside inherits it, at every depth, and nobody can take it off. It lets everything pass except these calls:
 
 - **A socket to the hypervisor** (`AF_VSOCK`). On a computer that is a virtual machine, such as the one of Docker Desktop, it leads to the computer below. The network rule cannot see it, because such a socket does not pass through the tables of the firewall.
-- **`io_uring_setup` and `socketcall`**, because both can make a socket in a way that this filter cannot look into. Programs that know `io_uring` work without it. `socketcall` exists only for 32-bit programs on Intel processors.
+- **`io_uring_setup` and `socketcall`**, because both can make a socket in a way that this filter cannot look into. Programs that know `io_uring` usually work without it. `socketcall` exists only for 32-bit programs on Intel processors. Most of them open every connection with it, so they have no network inside.
 - **The keys of a user** (`add_key`, `keyctl`, `request_key`). The user inside has user number 1000, and the kernel keeps one set of keys for each user number of the computer.
 
 Docker refuses the keys, `io_uring` and the sockets to the hypervisor in every ordinary container too.
