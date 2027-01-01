@@ -16,6 +16,8 @@ setup_file() {
   sudo ip link add "$PREFIX" type dummy
   sudo ip addr add "$PUBLIC/32" dev "$PREFIX"
   sudo ip addr add "$LINK_LOCAL/32" dev "$PREFIX"
+  export PUBLIC_V6=2a01:4f8:ffff:9::77
+  sudo ip addr add "$PUBLIC_V6/128" dev "$PREFIX"
   sudo ip link set "$PREFIX" up
   # Two ports on the computer: one is named as an opening, the other is not.
   mkdir -p "$LISTENERS"
@@ -26,6 +28,24 @@ setup_file() {
   docker run -d --name "$PREFIX-neighbor" "$BUSYBOX" httpd -f -p 80 -h /etc >/dev/null
   export NEIGHBOR
   NEIGHBOR=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$PREFIX-neighbor")
+  # A device beside the computer, with two addresses that look like addresses
+  # of the internet. The computer has an address in the network of the first
+  # one, and it knows the network of the second one only as a route.
+  export BESIDE=198.41.2.9 ROUTED=198.41.3.9
+  docker run -d --name "$PREFIX-device" --network none "$BUSYBOX" httpd -f -p 80 -h /etc >/dev/null
+  local process
+  process=$(docker inspect -f '{{.State.Pid}}' "$PREFIX-device")
+  sudo ip link add "$PREFIX-v" type veth peer name eth0 netns "$process"
+  sudo ip addr add 198.41.2.1/24 dev "$PREFIX-v"
+  sudo ip addr add 2a01:4f8:ffff:2::1/64 dev "$PREFIX-v"
+  sudo ip link set "$PREFIX-v" up
+  sudo ip route add 198.41.3.0/24 dev "$PREFIX-v"
+  sudo ip -6 route add 2a01:4f8:ffff:3::/64 dev "$PREFIX-v"
+  sudo nsenter -t "$process" -n sh -c "ip addr add $BESIDE/24 dev eth0; ip addr add $ROUTED/32 dev eth0; ip link set eth0 up; ip route add default via 198.41.2.1"
+  # A device from point to point, as a VPN has it, with a part of the internet.
+  sudo ip tuntap add "$PREFIX-p" mode tun
+  sudo ip link set "$PREFIX-p" up
+  sudo ip route add 198.41.4.0/24 dev "$PREFIX-p"
   "$MACHINE" start "$PREFIX-rule" --open "tcp:18081@$COMPUTER" >/dev/null
   copy_images "$PREFIX-rule" "$BUSYBOX"
   start_claude_docker "$PREFIX-rule" "$PREFIX-dev"
@@ -33,7 +53,8 @@ setup_file() {
 
 teardown_file() {
   kill "$(cat "$LISTENERS/closed.pid")" "$(cat "$LISTENERS/open.pid")" 2>/dev/null || :
-  sudo ip link del "$PREFIX" 2>/dev/null || :
+  local device
+  for device in "$PREFIX" "$PREFIX-v" "$PREFIX-p"; do sudo ip link del "$device" 2>/dev/null || :; done
   remove_test_leftovers
 }
 
@@ -65,25 +86,60 @@ check_place() { # $1 = place
   [ "$(reach_from "$place" "$GATEWAY" 18080)" = CLOSED ]
   [ "$(reach_from "$place" "$GATEWAY" 18081)" = CLOSED ]
   [ "$(reach_from "$place" "$NEIGHBOR" 80)" = CLOSED ]
+  [ "$(reach_from "$place" "$BESIDE" 80)" = CLOSED ]
+  [ "$(reach_from "$place" "$ROUTED" 80)" = CLOSED ]
 }
 
 @test "without the rule, a container reaches every address that the tests expect to be closed" {
   run docker run --rm "$BUSYBOX" sh -c "
     $(reach_command "$COMPUTER" 18080); $(reach_command "$PUBLIC" 18080); $(reach_command "$LINK_LOCAL" 18080)
-    $(reach_command "$GATEWAY" 18080); $(reach_command "$GATEWAY" 18081); $(reach_command "$NEIGHBOR" 80)"
-  [ "${lines[*]}" = "OPEN OPEN OPEN OPEN OPEN OPEN" ]
+    $(reach_command "$GATEWAY" 18080); $(reach_command "$GATEWAY" 18081); $(reach_command "$NEIGHBOR" 80)
+    $(reach_command "$BESIDE" 80); $(reach_command "$ROUTED" 80)"
+  [ "${lines[*]}" = "OPEN OPEN OPEN OPEN OPEN OPEN OPEN OPEN" ]
 }
 
-@test "the rule refuses a wrong value and changes nothing" {
-  local value
-  for value in "--open icmp:1@1.2.3.4" "--open tcp:0@1.2.3.4" "--open tcp:65536@1.2.3.4" \
-    "--open tcp:80@1.2.3.400" "--open tcp:80" "--close 1.2.3.4/33" "--close fd00::/129" \
-    "--close name" "--close 010.20.30.40" "--open tcp:80@1.2.3.04" "--open tcp:080@1.2.3.4" \
-    "--close 1.2.3.4/0" "--close 1.2.3.4/024" "--close 2001:db8::/0" "--other"; do
-    # shellcheck disable=SC2086 # the value holds the option and its value
+@test "the addresses and the networks of the computer are read, and the networks of a VPN are left out" {
+  run docker run --rm --network host -v "$REPOSITORY/machine/networks-of-the-computer.sh:/networks.sh:ro" --entrypoint /networks.sh "$IMAGE"
+  [ "$status" -eq 0 ]
+  local network
+  for network in "$PUBLIC/32" "$LINK_LOCAL/32" "$PUBLIC_V6/128" 198.41.2.1/24 198.41.3.0/24 2a01:4f8:ffff:2::1/64 2a01:4f8:ffff:3::/64; do
+    [[ " ${lines[*]} " == *" $network "* ]]
+  done
+  [[ " ${lines[*]} " != *" 198.41.4.0/24 "* ]]
+}
+
+@test "a machine that is started from a container closes the addresses of the computer too" {
+  run docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$REPOSITORY:$REPOSITORY:ro" -u 0 \
+    --entrypoint sh "$IMAGE" "$MACHINE" start "$PREFIX-helper"
+  [ "$status" -eq 0 ]
+  run docker exec -u rootless "$PREFIX-helper" sh -c "
+    $(reach_command "$PUBLIC" 18080); $(reach_command "$BESIDE" 80); $(reach_command "$ROUTED" 80); $(reach_command 1.1.1.1 443)"
+  "$MACHINE" end "$PREFIX-helper"
+  [ "${lines[*]}" = "CLOSED CLOSED CLOSED OPEN" ]
+}
+
+@test "the rule refuses a wrong value with a reason and changes nothing" {
+  local pair value
+  for pair in \
+    "--open icmp:1@1.2.3.4|the opening 'icmp:1@1.2.3.4' names the protocol 'icmp'; only tcp and udp are allowed" \
+    "--open tcp:0@1.2.3.4|the opening 'tcp:0@1.2.3.4' names the port '0', which is not a number from 1 to 65535" \
+    "--open tcp:65536@1.2.3.4|the opening 'tcp:65536@1.2.3.4' names the port '65536', which is not a number from 1 to 65535" \
+    "--open tcp:80@1.2.3.400|the opening 'tcp:80@1.2.3.400' names '1.2.3.400', which is not one IPv4 or IPv6 address" \
+    "--open tcp:80|the opening 'tcp:80' is not in the form PROTOCOL:PORT@ADDRESS" \
+    "--close 1.2.3.4/33|the closed address '1.2.3.4/33' has a prefix that is not 1 to 32" \
+    "--close fd00::/129|the closed address 'fd00::/129' has a prefix that is not 1 to 128" \
+    "--close name|the closed address 'name' is not an IPv4 or IPv6 address or prefix" \
+    "--close 010.20.30.40|the closed address '010.20.30.40' is not an IPv4 or IPv6 address or prefix" \
+    "--open tcp:80@1.2.3.04|the opening 'tcp:80@1.2.3.04' names '1.2.3.04', which is not one IPv4 or IPv6 address" \
+    "--open tcp:080@1.2.3.4|the opening 'tcp:080@1.2.3.4' names the port '080', which is not a number from 1 to 65535" \
+    "--close 1.2.3.4/0|the closed address '1.2.3.4/0' has a prefix that is not 1 to 32" \
+    "--close 1.2.3.4/024|the closed address '1.2.3.4/024' has a prefix that is not 1 to 32" \
+    "--close 2001:db8::/0|the closed address '2001:db8::/0' has a prefix that is not 1 to 128" \
+    "--other|unknown argument '--other'"; do
+    value=${pair%%|*}
     run docker run --rm -u 0 --cap-add NET_ADMIN -v "$RULE:/rule.sh:ro" --entrypoint sh "$IMAGE" \
       -c "/rule.sh $value 2>&1; echo rc=\$?; iptables-save -t filter | grep -c '^-A' || :"
-    [ "${lines[0]#network-rule: }" != "${lines[0]}" ]
+    [ "${lines[0]}" = "network-rule: ${pair#*|}" ]
     [ "${lines[1]}" = rc=1 ]
     [ "${lines[2]}" = 0 ]
   done
@@ -116,36 +172,39 @@ check_place() { # $1 = place
 }
 
 @test "on its own, the rule closes the gateway and its network, also outside the special ranges" {
-  docker network create --subnet 198.41.1.0/24 "$PREFIX-v4" >/dev/null
-  docker run -d --name "$PREFIX-beside" --network "$PREFIX-v4" --ip 198.41.1.9 "$BUSYBOX" httpd -f -p 80 -h /etc >/dev/null
-  run docker run --rm -u 0 --cap-add NET_ADMIN --network "$PREFIX-v4" -v "$RULE:/rule.sh:ro" --entrypoint sh "$IMAGE" -c "
-    $(reach_command 198.41.1.1 18080); $(reach_command 198.41.1.9 80)
-    /rule.sh >/dev/null || exit 1
-    $(reach_command 198.41.1.1 18080); $(reach_command 198.41.1.9 80)"
-  docker rm -f "$PREFIX-beside" >/dev/null
-  docker network rm "$PREFIX-v4" >/dev/null
+  local network start
+  for network in 198.41.1.0/24 2a01:4f8:ffff:1::/64 fd12:3456:789a:1::/64; do
+    case $network in
+      *:*) start=${network%/64} ;;
+      *) start=${network%0/24} ;;
+    esac
+    docker network create --ipv6="$([[ $network == *:* ]] && echo true || echo false)" --subnet "$network" "$PREFIX-own" >/dev/null
+    docker run -d --name "$PREFIX-beside" --network "$PREFIX-own" "--ip$([[ $network == *:* ]] && echo 6 || :)" "${start}9" "$BUSYBOX" httpd -f -p 80 -h /etc >/dev/null
+    run docker run --rm -u 0 --cap-add NET_ADMIN --network "$PREFIX-own" -v "$RULE:/rule.sh:ro" --entrypoint sh "$IMAGE" -c "
+      $(reach_command "${start}1" 18080); $(reach_command "${start}9" 80)
+      /rule.sh >/dev/null || exit 1
+      $(reach_command "${start}1" 18080); $(reach_command "${start}9" 80)"
+    docker rm -f "$PREFIX-beside" >/dev/null
+    docker network rm "$PREFIX-own" >/dev/null
+    [ "$status" -eq 0 ]
+    [ "${lines[*]}" = "OPEN OPEN CLOSED CLOSED" ]
+  done
+}
+
+@test "on its own, the rule closes an IPv6 address that the caller names" {
+  docker network create --ipv6 --subnet 2a01:4f8:ffff:1::/64 "$PREFIX-own" >/dev/null
+  run docker run --rm -u 0 --cap-add NET_ADMIN --network "$PREFIX-own" -v "$RULE:/rule.sh:ro" --entrypoint sh "$IMAGE" -c "
+    /rule.sh >/dev/null || exit 1; $(reach_command "$PUBLIC_V6" 18080)
+    /rule.sh --close $PUBLIC_V6 >/dev/null || exit 1; $(reach_command "$PUBLIC_V6" 18080)"
+  docker network rm "$PREFIX-own" >/dev/null
   [ "$status" -eq 0 ]
-  [ "${lines[*]}" = "OPEN OPEN CLOSED CLOSED" ]
+  [ "${lines[*]}" = "OPEN CLOSED" ]
 }
 
 @test "the rule stops with a reason when it cannot read the routes" {
   run docker run --rm -u 0 --cap-add NET_ADMIN -v "$RULE:/rule.sh:ro" --entrypoint sh "$IMAGE" -c 'rm "$(command -v ip)"; /rule.sh'
   [ "$status" -eq 1 ]
   [ "$output" = "network-rule: the routes of this network namespace cannot be read, so its own networks cannot be closed" ]
-}
-
-@test "on its own, the rule closes the IPv6 gateway and its network" {
-  local network
-  for network in 2a01:4f8:ffff:1::/64 fd12:3456:789a:1::/64; do
-    docker network create --ipv6 --subnet "$network" "$PREFIX-v6" >/dev/null
-    local gateway=${network%/64}1
-    [ "$(docker run --rm --network "$PREFIX-v6" "$BUSYBOX" sh -c "$(reach_command "$gateway" 18080)" | tail -1)" = OPEN ]
-    run docker run --rm -u 0 --cap-add NET_ADMIN --network "$PREFIX-v6" -v "$RULE:/rule.sh:ro" --entrypoint sh "$IMAGE" -c "
-      /rule.sh >/dev/null || exit 1; $(reach_command "$gateway" 18080); $(reach_command "${network%/64}99" 18080)"
-    docker network rm "$PREFIX-v6" >/dev/null
-    [ "$status" -eq 0 ]
-    [ "${lines[*]}" = "CLOSED CLOSED" ]
-  done
 }
 
 @test "inside a machine, the user of the machine reaches only the internet and the opening" {

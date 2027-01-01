@@ -13,6 +13,7 @@ setup_file() {
 
 teardown_file() {
   remove_test_leftovers
+  sudo umount "$BATS_FILE_TMPDIR/mounted" 2>/dev/null || :
   sudo rm -f /root/isolation-test-marker
 }
 
@@ -49,9 +50,10 @@ refuses() { # $1 = arguments, $2 = reason
   set -f
   local pair
   for pair in \
-    "--range 0|machine: --range needs a whole number of at least 65536, not '0'" \
-    "--range many|machine: --range needs a whole number of at least 65536, not 'many'" \
-    "--range 1000|machine: --range needs a whole number of at least 65536, not '1000'" \
+    "--range 0|machine: --range needs a whole number from 65536 to 999999999, not '0'" \
+    "--range many|machine: --range needs a whole number from 65536 to 999999999, not 'many'" \
+    "--range 1000|machine: --range needs a whole number from 65536 to 999999999, not '1000'" \
+    "--range 1000000000|machine: --range needs a whole number from 65536 to 999999999, not '1000000000'" \
     "--cgroup inside|machine: --cgroup needs a path such as /inside/claude/name, not 'inside'" \
     "--cache docker.io|machine: --cache needs REGISTRY=ADDRESS" \
     "--cache docker.io=ftp://cache|machine: --cache needs REGISTRY=ADDRESS" \
@@ -137,7 +139,8 @@ refuses() { # $1 = arguments, $2 = reason
 
 # Tries three calls of the kernel that the machine refuses: a socket to the
 # hypervisor, the keys of a user, and the ring for input and output, which
-# could make a socket too. Prints one word for each.
+# could make a socket too. Prints one word for each. A filter answers with the
+# error 38 (no such call) or 1 (not allowed); the kernel answers with others.
 try_refused_calls() { # the arguments = the command that runs a program in the place
   # shellcheck disable=SC2016 # the variables belong to Perl
   "$@" perl -e '
@@ -145,7 +148,7 @@ try_refused_calls() { # the arguments = the command that runs a program in the p
     print socket(my $socket, 40, 1, 0) ? "made" : "refused";
     print syscall($keyctl, 0, -4, 1) > 0 ? " made" : " refused";
     syscall(425, 0, 0);
-    print $! == 38 ? " refused" : " made";'
+    print $! == 38 || $! == 1 ? " refused" : " made";'
 }
 
 @test "the sockets to the hypervisor and the keys of the computer are out of reach inside, while the same calls work outside" {
@@ -290,10 +293,22 @@ try_refused_calls() { # the arguments = the command that runs a program in the p
   done
 }
 
+@test "a machine inside a machine names the reason when it cannot mount a disk file" {
+  local disk="$BATS_TEST_TMPDIR/disk.img" parent
+  truncate -s 256M "$disk"
+  mkfs.ext4 -q -F "$disk"
+  "$MACHINE" start "$PREFIX-outer" --range 465536 --hand "$REPOSITORY:/repository:ro" --hand "$disk:/disk.img" >/dev/null
+  parent=$(docker exec "$PREFIX-outer" cat /run/machine-cgroup-parent)
+  run docker exec -e DOCKER_HOST="$SOCKET" "$PREFIX-outer" sh /repository/machine/machine.sh start inner --cgroup "$parent/inner" --disk /disk.img
+  "$MACHINE" end "$PREFIX-outer"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"machine: a disk file can be mounted only by real root of the computer, which a machine inside another machine does not have; hand its data in as a folder"* ]]
+}
+
 @test "a machine runs inside a machine, with its data on a disk file, Claude's Docker and a memory limit" {
   # Only the computer itself can mount a disk file, so it hands the mounted
   # folder through, and the folder belongs to the user of the outer machine.
-  local disk="$BATS_TEST_TMPDIR/disk.img" mounted="$BATS_TEST_TMPDIR/mounted"
+  local disk="$BATS_TEST_TMPDIR/disk.img" mounted="$BATS_FILE_TMPDIR/mounted"
   mkdir -p "$mounted"
   truncate -s 1G "$disk"
   mkfs.ext4 -q -F "$disk"
