@@ -36,7 +36,7 @@ docker exec -e DOCKER_HOST=unix:///run/user/1000/docker.sock NAME docker ...
 | `--hand FROM:TO[:ro]` | Hands the folder `FROM` of the computer into the machine at `TO`, read-only with `:ro`. |
 | `--hide TO` | Hides the folder `TO` inside the machine behind an empty one. |
 | `--open PROTOCOL:PORT@ADDRESS` | Leaves one address and port of the computer or its network open, such as `tcp:3128@10.1.0.4`. |
-| `--close ADDRESS[/PREFIX]` | Closes one more address or network. The addresses of the computer and the networks that it is connected to are always closed. Name here what the computer does not know about itself, such as the public address of a router in front of it. |
+| `--close ADDRESS[/PREFIX]` | Closes one more address or network. The addresses of the computer and the networks that it is connected to are always closed. Name here what the computer does not know about itself, such as the public address of a router in front of it. With Docker Desktop, the computer is the Linux machine of Docker Desktop, so name the addresses of Windows or macOS that are not private too. |
 | `--cache REGISTRY=ADDRESS` | The Docker inside gets the images of `REGISTRY` through the image cache at `ADDRESS`, such as `docker.io=http://10.1.0.4:5000`. Name the cache as an opening too. |
 | `--range COUNT` | Gives the machine `COUNT` user numbers in place of 65536, so that a machine can run inside it. `COUNT` is at least 65536. |
 | `--cgroup PATH` | For a machine inside another machine: its control group, below the part that the outer machine names in `/run/machine-cgroup-parent`. |
