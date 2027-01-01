@@ -29,20 +29,27 @@ pull_test_images() {
   done
 }
 
-# The address of the computer on its own network, and the gateway of its Docker.
+# The address of the computer on its own network.
 computer_address() {
   ip -4 route get 1.1.1.1 | awk '{ for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1) }'
 }
 
-docker_gateway() {
-  docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}'
+# Runs a program in the container of a machine. A machine inside another one is
+# named OUTER/INNER.
+in_machine() { # $1 = machine, the rest = the program and its arguments
+  local machine=$1
+  shift
+  case $machine in
+    */*) inside "${machine%%/*}" exec -i "${machine#*/}" "$@" ;;
+    *) docker exec -i "$machine" "$@" ;;
+  esac
 }
 
 # Runs the docker command of the Docker inside a machine.
 inside() { # $1 = machine, the rest = arguments of docker
   local machine=$1
   shift
-  docker exec -i -e DOCKER_HOST="$SOCKET" "$machine" docker "$@"
+  in_machine "$machine" env DOCKER_HOST="$SOCKET" docker "$@"
 }
 
 # Copies images from the Docker of the computer into the Docker of a machine.
@@ -57,7 +64,7 @@ copy_images() { # $1 = machine, the rest = images
 start_claude_docker() { # $1 = machine, $2 = name of the dev container, the rest = more options of docker run
   local machine=$1 dev=$2 parent
   shift 2
-  parent=$(docker exec "$machine" cat /run/machine-cgroup-parent)
+  parent=$(in_machine "$machine" cat /run/machine-cgroup-parent)
   copy_images "$machine" "$UBUNTU"
   inside "$machine" run -d --name "$dev" --privileged --cgroupns=host \
     --mount type=volume,src="$dev-data",dst=/var/lib/docker --tmpfs /run/machine:exec \

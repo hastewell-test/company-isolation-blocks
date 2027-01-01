@@ -16,27 +16,48 @@ teardown_file() {
   sudo rm -f /root/isolation-test-marker
 }
 
-# Waits until the Docker inside a machine answers.
-wait_for_docker() { # $1 = machine
-  local tries=0
-  until inside "$1" info >/dev/null 2>&1; do
-    tries=$((tries + 1))
-    [ "$tries" -le 120 ] || return 1
-    sleep 0.5
-  done
+# Checks that the start refuses arguments with a reason.
+refuses() { # $1 = arguments, $2 = reason
+  # shellcheck disable=SC2086 # the arguments are a list of words
+  run "$MACHINE" start "$PREFIX-wrong" $1
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"$2"* ]]
 }
 
 @test "the start refuses a wrong option before anything starts" {
-  local arguments
-  for arguments in "--range 0" "--range many" "--data relative/path" "--disk /missing.img" \
-    "--cgroup inside" "--cache docker.io" "--cache docker.io=ftp://cache" "--other value" "--open"; do
-    # shellcheck disable=SC2086 # the arguments are a list of words
-    run "$MACHINE" start "$PREFIX-wrong" $arguments
+  set -f
+  local case
+  for case in \
+    "--data relative/path|machine: --data needs an absolute path, not 'relative/path'" \
+    "--data /missing|machine: the folder '/missing' does not exist" \
+    "--disk /missing.img|machine: the disk file '/missing.img' does not exist" \
+    "--hand /etc|machine: --hand needs FROM:TO or FROM:TO:ro with absolute paths, not '/etc'" \
+    "--hand /etc:/etc:rw,z|machine: --hand needs FROM:TO or FROM:TO:ro with absolute paths, not '/etc:/etc:rw,z'" \
+    "--hand /missing:/work|machine: '/missing' does not exist" \
+    "--hide relative|machine: --hide needs an absolute path, not 'relative'" \
+    "--hide /work,readonly|machine: the path of --hide holds a comma: '/work,readonly'" \
+    "--end-of-options --open nonsense|machine: unknown option '--end-of-options'" \
+    "--other value|machine: unknown option '--other'" \
+    "--open|machine: --open needs a value"; do
+    refuses "${case%%|*}" "${case#*|}"
+    run docker inspect "$PREFIX-wrong"
     [ "$status" -ne 0 ]
-    [ "${lines[-1]#machine: }" != "${lines[-1]}" ]
-    run docker inspect -f '{{.State.Running}}' "$PREFIX-wrong"
-    [ "$output" != true ]
-    docker rm -f "$PREFIX-wrong" >/dev/null 2>&1 || :
+  done
+}
+
+@test "the start program refuses a wrong value with a reason" {
+  set -f
+  local case
+  for case in \
+    "--range 0|machine: --range needs a whole number of at least 65536, not '0'" \
+    "--range many|machine: --range needs a whole number of at least 65536, not 'many'" \
+    "--range 1000|machine: --range needs a whole number of at least 65536, not '1000'" \
+    "--cgroup inside|machine: --cgroup needs a path such as /inside/claude/name, not 'inside'" \
+    "--cache docker.io|machine: --cache needs REGISTRY=ADDRESS" \
+    "--cache docker.io=ftp://cache|machine: --cache needs REGISTRY=ADDRESS" \
+    "--open *|network-rule: the opening '*' is not in the form PROTOCOL:PORT@ADDRESS"; do
+    refuses "${case%%|*}" "${case#*|}"
+    docker rm -f -v "$PREFIX-wrong" >/dev/null
   done
 }
 
@@ -70,11 +91,18 @@ wait_for_docker() { # $1 = machine
   [ "$output" = "machine: the level below gives no device /dev/net/tun, which the machine needs" ]
 }
 
+@test "the start program names the reason when the user may not open the tunnel device" {
+  run docker run --rm --privileged --cgroupns=private --user 0:0 -v "$REPOSITORY/machine/start.sh:/start.sh:ro" \
+    --entrypoint sh "$IMAGE" -c 'chmod 600 /dev/net/tun; exec /start.sh'
+  [ "$status" -eq 1 ]
+  [ "$output" = "machine: the user rootless may not open the device /dev/net/tun, which the machine needs" ]
+}
+
 @test "the user inside keeps no program that gives root rights back" {
   "$MACHINE" start "$PREFIX-setuid" >/dev/null
   run docker exec "$PREFIX-setuid" find / -xdev -type f \( -perm -4000 -o -perm -2000 \)
   "$MACHINE" end "$PREFIX-setuid"
-  [ -z "$output" ] || [ "$output" = /usr/bin/newuidmap ] || [ "$output" = /usr/bin/newgidmap ]
+  [ -z "$output" ]
 }
 
 @test "nothing of the computer is read or written from a container with full rights inside, while the same probes work outside" {
@@ -169,6 +197,30 @@ wait_for_docker() { # $1 = machine
   [ "$(losetup -a | wc -l)" = "$loops" ]
 }
 
+@test "the user inside may open no disk device, also when the computer has no free one at the start" {
+  local number device disks="$BATS_TEST_TMPDIR/disks" taken=()
+  mkdir -p "$disks"
+  truncate -s 1M "$disks/taken.img"
+  for number in 1 2; do
+    truncate -s 256M "$disks/$number.img"
+    mkfs.ext4 -q -F "$disks/$number.img"
+  done
+  for device in /dev/loop[0-9]*; do
+    sudo losetup "$device" "$disks/taken.img" 2>/dev/null && taken+=("$device")
+  done
+  for number in 1 2; do
+    "$MACHINE" start "$PREFIX-device-$number" --disk "$disks/$number.img" >/dev/null &
+  done
+  wait
+  for device in "${taken[@]}"; do sudo losetup -d "$device"; done
+  local ready open
+  ready=$("$MACHINE" list | grep -c "$PREFIX-device-.*Up")
+  open=$(for number in 1 2; do docker exec "$PREFIX-device-$number" find /dev -name 'loop[0-9]*' -perm /0007; done)
+  for number in 1 2; do "$MACHINE" end "$PREFIX-device-$number"; done
+  [ "$ready" = 2 ]
+  [ -z "$open" ]
+}
+
 @test "a machine runs inside a machine, with Claude's Docker and a memory limit" {
   "$MACHINE" start "$PREFIX-outer" --range 465536 --hand "$REPOSITORY:/repository:ro" >/dev/null
   copy_images "$PREFIX-outer" "$BUSYBOX" "$UBUNTU"
@@ -179,24 +231,11 @@ wait_for_docker() { # $1 = machine
   [ "${lines[-1]}" = inner ]
   run docker exec -e DOCKER_HOST="$SOCKET" "$PREFIX-outer" docker logs inner
   [[ "$output" == *"control group parts for the inside: "*memory* ]]
-  # The inner machine is reached through the outer one.
-  inner() { docker exec -i -e DOCKER_HOST="$SOCKET" "$PREFIX-outer" docker exec -i -e DOCKER_HOST="$SOCKET" inner docker "$@"; }
-  docker save "$BUSYBOX" "$UBUNTU" | inner load >/dev/null
-  run inner run --rm "$BUSYBOX" echo ran
+  copy_images "$PREFIX-outer/inner" "$BUSYBOX"
+  run inside "$PREFIX-outer/inner" run --rm "$BUSYBOX" echo ran
   [ "$output" = ran ]
-  parent=$(docker exec -e DOCKER_HOST="$SOCKET" "$PREFIX-outer" docker exec inner cat /run/machine-cgroup-parent)
-  inner run -d --name dev --privileged --cgroupns=host --mount type=volume,src=dev-data,dst=/var/lib/docker --tmpfs /run/machine:exec \
-    -v /usr/local/bin:/opt/machine/bin:ro -v /lib:/opt/machine/lib:ro -v /usr/lib:/opt/machine/usr/lib:ro -v /usr/sbin:/opt/machine/usr/sbin:ro \
-    -v /opt/company-isolation/docker-for-a-container:/opt/machine/shim:ro "$UBUNTU" sleep infinity >/dev/null
-  inner exec -d dev /bin/sh -c "export PATH=/opt/machine/bin:/opt/machine/shim; exec dockerd --pidfile /run/machine/docker.pid --exec-root /run/machine/docker --cgroup-parent=$parent --bip 100.96.1.1/24 --default-address-pool base=100.96.16.0/20,size=24 >/run/machine/dockerd.log 2>&1"
-  local tries=0
-  until inner exec dev /opt/machine/bin/docker info >/dev/null 2>&1; do
-    tries=$((tries + 1))
-    [ "$tries" -le 60 ]
-    sleep 0.5
-  done
-  docker save "$BUSYBOX" | inner exec -i dev /opt/machine/bin/docker load >/dev/null
-  run inner exec dev /opt/machine/bin/docker run --rm --memory 64m "$BUSYBOX" cat /sys/fs/cgroup/memory.max
+  start_claude_docker "$PREFIX-outer/inner" dev
+  run claude "$PREFIX-outer/inner" dev run --rm --memory 64m "$BUSYBOX" cat /sys/fs/cgroup/memory.max
   [ "$output" = 67108864 ]
   "$MACHINE" end "$PREFIX-outer"
   run docker ps -aq --filter "name=^$PREFIX-outer"

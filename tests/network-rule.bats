@@ -7,9 +7,16 @@ load helpers
 setup_file() {
   export COMPUTER GATEWAY LISTENERS="$BATS_FILE_TMPDIR/listeners"
   COMPUTER=$(computer_address)
-  GATEWAY=$(docker_gateway)
+  GATEWAY=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}')
   remove_test_leftovers
   pull_test_images
+  # Two more addresses of the computer: one that looks like an address of the
+  # internet, and one of the range that never leaves a link.
+  export PUBLIC=198.41.0.77 LINK_LOCAL=169.254.77.77
+  sudo ip link add "$PREFIX" type dummy
+  sudo ip addr add "$PUBLIC/32" dev "$PREFIX"
+  sudo ip addr add "$LINK_LOCAL/32" dev "$PREFIX"
+  sudo ip link set "$PREFIX" up
   # Two ports on the computer: one is named as an opening, the other is not.
   mkdir -p "$LISTENERS"
   python3 -m http.server 18080 --bind :: --directory "$LISTENERS" >/dev/null 2>&1 3>&- &
@@ -19,13 +26,14 @@ setup_file() {
   docker run -d --name "$PREFIX-neighbor" "$BUSYBOX" httpd -f -p 80 -h /etc >/dev/null
   export NEIGHBOR
   NEIGHBOR=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$PREFIX-neighbor")
-  "$MACHINE" start "$PREFIX-rule" --open "tcp:18081@$COMPUTER" --close "$COMPUTER" >/dev/null
+  "$MACHINE" start "$PREFIX-rule" --open "tcp:18081@$COMPUTER" >/dev/null
   copy_images "$PREFIX-rule" "$BUSYBOX"
   start_claude_docker "$PREFIX-rule" "$PREFIX-dev"
 }
 
 teardown_file() {
   kill "$(cat "$LISTENERS/closed.pid")" "$(cat "$LISTENERS/open.pid")" 2>/dev/null || :
+  sudo ip link del "$PREFIX" 2>/dev/null || :
   remove_test_leftovers
 }
 
@@ -52,19 +60,26 @@ check_place() { # $1 = place
   [ "$(reach_from "$place" 1.1.1.1 443)" = OPEN ]
   [ "$(reach_from "$place" "$COMPUTER" 18081)" = OPEN ]
   [ "$(reach_from "$place" "$COMPUTER" 18080)" = CLOSED ]
-  [ "$(reach_from "$place" "$COMPUTER" 22)" = CLOSED ]
+  [ "$(reach_from "$place" "$PUBLIC" 18080)" = CLOSED ]
+  [ "$(reach_from "$place" "$LINK_LOCAL" 18080)" = CLOSED ]
   [ "$(reach_from "$place" "$GATEWAY" 18080)" = CLOSED ]
   [ "$(reach_from "$place" "$GATEWAY" 18081)" = CLOSED ]
   [ "$(reach_from "$place" "$NEIGHBOR" 80)" = CLOSED ]
-  [ "$(reach_from "$place" 168.63.129.16 80)" = CLOSED ]
-  [ "$(reach_from "$place" 169.254.169.254 80)" = CLOSED ]
+}
+
+@test "without the rule, a container reaches every address that the tests expect to be closed" {
+  run docker run --rm "$BUSYBOX" sh -c "
+    $(reach_command "$COMPUTER" 18080); $(reach_command "$PUBLIC" 18080); $(reach_command "$LINK_LOCAL" 18080)
+    $(reach_command "$GATEWAY" 18080); $(reach_command "$GATEWAY" 18081); $(reach_command "$NEIGHBOR" 80)"
+  [ "${lines[*]}" = "OPEN OPEN OPEN OPEN OPEN OPEN" ]
 }
 
 @test "the rule refuses a wrong value and changes nothing" {
   local value
   for value in "--open icmp:1@1.2.3.4" "--open tcp:0@1.2.3.4" "--open tcp:65536@1.2.3.4" \
     "--open tcp:80@1.2.3.400" "--open tcp:80" "--close 1.2.3.4/33" "--close fd00::/129" \
-    "--close name" "--other"; do
+    "--close name" "--close 010.20.30.40" "--open tcp:80@1.2.3.04" "--open tcp:080@1.2.3.4" \
+    "--close 1.2.3.4/0" "--close 1.2.3.4/024" "--close 2001:db8::/0" "--other"; do
     # shellcheck disable=SC2086 # the value holds the option and its value
     run docker run --rm -u 0 --cap-add NET_ADMIN -v "$RULE:/rule.sh:ro" --entrypoint sh "$IMAGE" \
       -c "/rule.sh $value 2>&1; echo rc=\$?; iptables-save -t filter | grep -c '^-A' || :"
@@ -87,6 +102,17 @@ check_place() { # $1 = place
     iptables-save -t filter | grep -E '^:(INPUT|FORWARD|OUTPUT)' | cut -d' ' -f1,2"
   [ "$status" -eq 0 ]
   [ "${lines[*]}" = "OPEN OPEN CLOSED :INPUT DROP :FORWARD DROP :OUTPUT DROP" ]
+}
+
+@test "on its own, the rule closes an address that the caller names, and the special ranges" {
+  run docker run --rm -u 0 --cap-add NET_ADMIN -v "$RULE:/rule.sh:ro" --entrypoint sh "$IMAGE" -c "
+    /rule.sh >/dev/null || exit 1
+    $(reach_command "$PUBLIC" 18080); $(reach_command "$LINK_LOCAL" 18080)
+    /rule.sh --close $PUBLIC >/dev/null || exit 1
+    $(reach_command "$PUBLIC" 18080); $(reach_command 1.1.1.1 443)
+    iptables-save -t filter | grep -c -- '-d 168.63.129.16/32 -j REJECT'"
+  [ "$status" -eq 0 ]
+  [ "${lines[*]}" = "OPEN CLOSED CLOSED OPEN 1" ]
 }
 
 @test "on its own, the rule closes the IPv6 gateway and its network" {
@@ -121,6 +147,7 @@ check_place() { # $1 = place
 
 @test "inside a machine, the loopback of the machine container stays closed" {
   docker exec -d "$PREFIX-rule" nc -lk -p 18082 -e /bin/true
+  [ "$(docker exec "$PREFIX-rule" sh -c "$(reach_command 127.0.0.1 18082)")" = OPEN ]
   [ "$(reach_from container 100.64.0.2 18082)" = CLOSED ]
   [ "$(reach_from claude 100.64.0.2 18082)" = CLOSED ]
 }
