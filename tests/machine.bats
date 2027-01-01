@@ -26,8 +26,8 @@ refuses() { # $1 = arguments, $2 = reason
 
 @test "the start refuses a wrong option before anything starts" {
   set -f
-  local case
-  for case in \
+  local pair
+  for pair in \
     "--data relative/path|machine: --data needs an absolute path, not 'relative/path'" \
     "--data /missing|machine: the folder '/missing' does not exist" \
     "--disk /missing.img|machine: the disk file '/missing.img' does not exist" \
@@ -39,7 +39,7 @@ refuses() { # $1 = arguments, $2 = reason
     "--end-of-options --open nonsense|machine: unknown option '--end-of-options'" \
     "--other value|machine: unknown option '--other'" \
     "--open|machine: --open needs a value"; do
-    refuses "${case%%|*}" "${case#*|}"
+    refuses "${pair%%|*}" "${pair#*|}"
     run docker inspect "$PREFIX-wrong"
     [ "$status" -ne 0 ]
   done
@@ -47,8 +47,8 @@ refuses() { # $1 = arguments, $2 = reason
 
 @test "the start program refuses a wrong value with a reason" {
   set -f
-  local case
-  for case in \
+  local pair
+  for pair in \
     "--range 0|machine: --range needs a whole number of at least 65536, not '0'" \
     "--range many|machine: --range needs a whole number of at least 65536, not 'many'" \
     "--range 1000|machine: --range needs a whole number of at least 65536, not '1000'" \
@@ -56,7 +56,7 @@ refuses() { # $1 = arguments, $2 = reason
     "--cache docker.io|machine: --cache needs REGISTRY=ADDRESS" \
     "--cache docker.io=ftp://cache|machine: --cache needs REGISTRY=ADDRESS" \
     "--open *|network-rule: the opening '*' is not in the form PROTOCOL:PORT@ADDRESS"; do
-    refuses "${case%%|*}" "${case#*|}"
+    refuses "${pair%%|*}" "${pair#*|}"
     docker rm -f -v "$PREFIX-wrong" >/dev/null
   done
 }
@@ -221,12 +221,20 @@ refuses() { # $1 = arguments, $2 = reason
   [ -z "$open" ]
 }
 
-@test "a machine runs inside a machine, with Claude's Docker and a memory limit" {
-  "$MACHINE" start "$PREFIX-outer" --range 465536 --hand "$REPOSITORY:/repository:ro" >/dev/null
+@test "a machine runs inside a machine, with its data on a disk file, Claude's Docker and a memory limit" {
+  # Only the computer itself can mount a disk file, so it hands the mounted
+  # folder through, and the folder belongs to the user of the outer machine.
+  local disk="$BATS_TEST_TMPDIR/disk.img" mounted="$BATS_TEST_TMPDIR/mounted"
+  mkdir -p "$mounted"
+  truncate -s 1G "$disk"
+  mkfs.ext4 -q -F "$disk"
+  sudo mount -o loop "$disk" "$mounted"
+  sudo chown 1000:1000 "$mounted"
+  "$MACHINE" start "$PREFIX-outer" --range 465536 --hand "$REPOSITORY:/repository:ro" --hand "$mounted:/inner-data" >/dev/null
   copy_images "$PREFIX-outer" "$BUSYBOX" "$UBUNTU"
   local parent
   parent=$(docker exec "$PREFIX-outer" cat /run/machine-cgroup-parent)
-  run docker exec -e DOCKER_HOST="$SOCKET" "$PREFIX-outer" sh /repository/machine/machine.sh start inner --cgroup "$parent/inner"
+  run docker exec -e DOCKER_HOST="$SOCKET" "$PREFIX-outer" sh /repository/machine/machine.sh start inner --cgroup "$parent/inner" --data /inner-data
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = inner ]
   run docker exec -e DOCKER_HOST="$SOCKET" "$PREFIX-outer" docker logs inner
@@ -238,6 +246,7 @@ refuses() { # $1 = arguments, $2 = reason
   run claude "$PREFIX-outer/inner" dev run --rm --memory 64m "$BUSYBOX" cat /sys/fs/cgroup/memory.max
   [ "$output" = 67108864 ]
   "$MACHINE" end "$PREFIX-outer"
+  sudo umount "$mounted"
   run docker ps -aq --filter "name=^$PREFIX-outer"
   [ -z "$output" ]
 }

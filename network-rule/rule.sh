@@ -12,8 +12,9 @@
 #
 #   --open   Leaves one address and port of the level below open.
 #            PROTOCOL is tcp or udp. Example: --open tcp:3128@10.1.0.4
-#   --close  Closes one more address or prefix, such as an address of the
-#            level below that the rule cannot learn by itself.
+#   --close  Closes one more address or prefix. The rule cannot learn the
+#            addresses of the level below by itself, so whoever calls it names
+#            every one of them that is not in the special ranges.
 #
 # What stays open: the loopback device, answers to connections that were
 # allowed, the openings, the name servers of /etc/resolv.conf on port 53,
@@ -47,8 +48,10 @@ special_v4="0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16
 # IPv6 address outside 2000::/3 is closed as well.
 special_v6="2001::/23 2001:db8::/32 2002::/16 3fff::/20"
 
+# A number with a leading zero is refused everywhere, because iptables would
+# read it as an octal number.
 is_v4_address() {
-  printf '%s\n' "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 1
+  printf '%s\n' "$1" | grep -Eq '^((0|[1-9][0-9]{0,2})\.){3}(0|[1-9][0-9]{0,2})$' || return 1
   old_ifs=$IFS
   IFS=.
   # shellcheck disable=SC2086 # the split into four numbers is wanted
@@ -67,14 +70,8 @@ is_v6_address() {
   esac
 }
 
-is_port() {
-  printf '%s\n' "$1" | grep -Eq '^[0-9]{1,5}$' || return 1
-  [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
-}
-
-is_prefix() { # $1 = length, $2 = maximum
-  printf '%s\n' "$1" | grep -Eq '^[0-9]{1,3}$' || return 1
-  [ "$1" -le "$2" ]
+is_number() { # $1 = text, $2 = the highest number; the lowest is 1
+  printf '%s\n' "$1" | grep -Eq '^[1-9][0-9]{0,4}$' && [ "$1" -le "$2" ]
 }
 
 # The openings and closed addresses, one per line: "4 tcp 3128 10.1.0.4"
@@ -96,7 +93,7 @@ add_opening() {
     tcp | udp) ;;
     *) fail "the opening '$spec' names the protocol '$protocol'; only tcp and udp are allowed" ;;
   esac
-  is_port "$port" || fail "the opening '$spec' names the port '$port', which is not a number from 1 to 65535"
+  is_number "$port" 65535 || fail "the opening '$spec' names the port '$port', which is not a number from 1 to 65535"
   if is_v4_address "$address"; then
     family=4
   elif is_v6_address "$address"; then
@@ -116,11 +113,11 @@ add_closed() {
   if is_v4_address "$address"; then
     family=4
     [ -n "$prefix" ] || prefix=32
-    is_prefix "$prefix" 32 || fail "the closed address '$spec' has a prefix that is not 0 to 32"
+    is_number "$prefix" 32 || fail "the closed address '$spec' has a prefix that is not 1 to 32"
   elif is_v6_address "$address"; then
     family=6
     [ -n "$prefix" ] || prefix=128
-    is_prefix "$prefix" 128 || fail "the closed address '$spec' has a prefix that is not 0 to 128"
+    is_number "$prefix" 128 || fail "the closed address '$spec' has a prefix that is not 1 to 128"
   else
     fail "the closed address '$spec' is not an IPv4 or IPv6 address or prefix"
   fi
@@ -204,8 +201,8 @@ rules_for() { # $1 = 4 or 6
 
   echo "-A OUTPUT -o lo -j ACCEPT"
   echo "-A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
-  printf '%s' "$openings" | while read -r f protocol port address; do
-    [ "$f" = "$family" ] || continue
+  printf '%s' "$openings" | while read -r opening_family protocol port address; do
+    [ "$opening_family" = "$family" ] || continue
     echo "-A OUTPUT -d $address -p $protocol --dport $port -j ACCEPT"
   done
   for server in $nameservers; do
@@ -222,8 +219,8 @@ rules_for() { # $1 = 4 or 6
       echo "-A OUTPUT -p ipv6-icmp --icmpv6-type $type -j ACCEPT"
     done
   fi
-  printf '%s' "$closed" | while read -r f address; do
-    [ "$f" = "$family" ] || continue
+  printf '%s' "$closed" | while read -r closed_family address; do
+    [ "$closed_family" = "$family" ] || continue
     echo "-A OUTPUT -d $address -j $reject"
   done
   if [ "$family" = 4 ]; then
@@ -261,8 +258,8 @@ load() { # $1 = 4 or 6
 # IPv6 first: if it fails, IPv4 is still untouched and the caller stops.
 if [ "$has_v6" = yes ]; then
   load 6
-elif printf '%s' "$openings$closed" | grep -q '^6 '; then
-  fail "IPv6 openings or closed addresses were named, and this namespace has no IPv6"
+elif printf '%s' "$openings" | grep -q '^6 '; then
+  fail "an IPv6 opening was named, and this namespace has no IPv6"
 fi
 load 4
 

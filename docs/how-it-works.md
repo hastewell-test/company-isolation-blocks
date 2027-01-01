@@ -10,7 +10,7 @@ Three levels meet in a machine:
 2. **The machine container.** It holds a Docker that runs as the ordinary user `rootless` (user number 1000) inside a user namespace made by `rootlesskit`. Root inside this Docker is user 1000 outside it, so it has no rights over the computer.
 3. **The containers of that Docker.** They may have full rights, because these rights count only inside the user namespace. One of them can hold a Docker of its own, such as Claude's dev container.
 
-The full rights of the machine container are needed so that its Docker can hand out namespaces and control groups. They are used only by the start program, before anything of the inside runs.
+The machine container needs the full rights in two ways. The start program uses them to prepare the machine. After that, the container keeps writable control groups and system folders, and its Docker needs those to start containers with full rights inside. The user itself holds none of the rights: it runs without any capability of the machine container.
 
 ## The start program
 
@@ -18,9 +18,9 @@ The full rights of the machine container are needed so that its Docker can hand 
 
 1. It puts the network rule in force. If that fails, the machine does not start.
 2. It moves `rootlesskit` to `/usr/bin/rootlesskit`. Ubuntu 24.04 and newer let an ordinary user make a user namespace only through a program at that path, with a rule that Ubuntu ships. The public image has the program at another path.
-3. It takes the setuid and setgid bits from every program of the image, except from `newuidmap` and `newgidmap`, so that no program gives root rights back after the drop.
-4. It prepares the data folder, and with `--disk` it mounts the file system of the disk file over it.
-5. With `--range` it gives the user more user numbers, so that a machine can run inside it.
+3. It takes the setuid and setgid bits from every program of the image, so that no program gives root rights back after the drop. `newuidmap` and `newgidmap`, which write the maps of a user namespace, keep their rights, because the image gives them as file capabilities.
+4. It prepares the data folder, and with `--disk` it mounts the file system of the disk file over it. Only root of the machine container may open the device of the disk file.
+5. With `--range` it gives the user another count of user numbers in place of the 65536 of the image, so that a machine can run inside it.
 6. It hands a part of the control group of the machine to the user: `inside/wall` for its own Docker and `inside/claude` for a Docker inside one of its containers. The path of the second is written to `/run/machine-cgroup-parent`.
 7. It writes the settings of the Docker of the user: the ranges of its networks, and the settings files of the image caches.
 8. It becomes the user, with an environment built anew, and starts the Docker through the start script of the image.
@@ -43,11 +43,11 @@ The rule writes only the table `filter` of the namespace, for IPv4 and for IPv6 
 
 A closed address is answered at once with "administratively prohibited", so a program does not wait for a timeout.
 
-The rule cannot learn every address of the computer by itself, such as the address of the computer on its own network or a public address in front of it. The caller names them with `--close`.
+The rule runs inside the machine container, so it cannot learn the addresses of the computer by itself. `machine.sh` runs on the computer, reads them there at the start of the machine, and closes each one together with its network. What the computer does not know about itself, such as the public address of a router in front of it, or what changes after the start, the caller names with `--close`.
 
 ## Why the networks inside use 100.64.0.0/10
 
-Inside the machine, `slirp4netns` and the Docker of the machine have networks of their own. If such a network used the range of an opening, a connection to the opening would stay inside and never reach the computer. So the start program moves these networks into `100.64.0.0/10`, which the rule closes anyway, and it refuses an opening in that range. The machine itself uses `100.64.0.0/16`. A Docker inside one of its containers should use another part of the range.
+Inside the machine, `slirp4netns` and the Docker of the machine have networks of their own. If such a network used the range of an opening, a connection to the opening would stay inside and never reach the computer. So the start program moves these networks into `100.64.0.0/10`, which the rule closes anyway, and it refuses an opening in that range. The machine itself uses `100.64.0.0/16`. A Docker inside one of its containers should use another part of the range. Every machine uses the same range, so a machine inside another machine cannot open an address in the networks of the outer one. A connection through a folder works there.
 
 ## A connection through a folder
 
@@ -56,6 +56,8 @@ A program on the computer that listens on a socket file can be reached from insi
 ## A machine inside a machine
 
 A Docker without root rights puts its containers into its own control group, where its own programs run. So a machine that runs in the Docker of another machine cannot hand down control groups from its own place. It is started with the control groups of the outer machine in view (`--cgroup`, which also makes `machine.sh` start it with `--cgroupns=host`) and takes a folder below the part that the outer machine hands to its inside.
+
+A machine inside a machine cannot mount a disk file, because Linux allows that only to real root. So the computer mounts the file, gives the top of its file system to user 1000, and hands the folder into the outer machine with `--hand`. The inner machine takes that folder with `--data`.
 
 ## The end
 

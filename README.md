@@ -9,7 +9,8 @@ This repository holds the shared building blocks that isolate a runner or Claude
 
 - Linux with control groups of version 2.
 - A Docker that may start a container with full rights (`--privileged`).
-- The device `/dev/net/tun`.
+- The device `/dev/net/tun`, open for every user.
+- The program `ip`, from which `start` learns the addresses of the computer.
 - The public image `docker:29.10.2-dind-rootless`, which the machine pulls by its digest.
 
 ## Start and end a machine
@@ -30,19 +31,21 @@ docker exec -e DOCKER_HOST=unix:///run/user/1000/docker.sock NAME docker ...
 
 | Option | What it does |
 | --- | --- |
-| `--data FOLDER` | The data of the Docker inside lies in `FOLDER` of the computer, so that the next machine finds it. |
-| `--disk FILE` | The data of the Docker inside lies in the file system inside `FILE`. The file must hold a file system, such as one made by `mkfs.ext4`. |
+| `--data FOLDER` | The data of the Docker inside lies in `FOLDER` of the computer, so that the next machine finds it. `FOLDER` must lie on a file system of Linux. A folder of Windows, as Docker Desktop shows it, does not work. |
+| `--disk FILE` | The data of the Docker inside lies in the file system inside `FILE`. The file must hold a file system, such as one made by `mkfs.ext4`. It works only for a machine on the computer itself, and not for a machine inside another one. |
 | `--hand FROM:TO[:ro]` | Hands the folder `FROM` of the computer into the machine at `TO`, read-only with `:ro`. |
 | `--hide TO` | Hides the folder `TO` inside the machine behind an empty one. |
 | `--open PROTOCOL:PORT@ADDRESS` | Leaves one address and port of the computer or its network open, such as `tcp:3128@10.1.0.4`. |
-| `--close ADDRESS[/PREFIX]` | Closes one more address or network, such as an address of the computer that the rule cannot learn by itself. |
+| `--close ADDRESS[/PREFIX]` | Closes one more address or network. The addresses of the computer and the networks that it is connected to are always closed. Name here what the computer does not know about itself, such as the public address of a router in front of it. |
 | `--cache REGISTRY=ADDRESS` | The Docker inside gets the images of `REGISTRY` through the image cache at `ADDRESS`, such as `docker.io=http://10.1.0.4:5000`. Name the cache as an opening too. |
-| `--range COUNT` | Gives the machine `COUNT` more user numbers, so that a machine can run inside it. |
+| `--range COUNT` | Gives the machine `COUNT` user numbers in place of 65536, so that a machine can run inside it. `COUNT` is at least 65536. |
 | `--cgroup PATH` | For a machine inside another machine: its control group, below the part that the outer machine names in `/run/machine-cgroup-parent`. |
 
 A hide or a read-only folder holds only when it is given here, at the start of the machine.
 
-An opening must not lie in `100.64.0.0/10`, because the networks inside the machine use that range. The start stops with a reason when it does.
+An opening must not lie in `100.64.0.0/10`, because the networks inside the machine use that range. The start stops with a reason when it does. So a machine inside another machine cannot open an address in the networks of the outer one. Hand it a folder with a socket file instead, as [How the blocks work](docs/how-it-works.md) describes.
+
+An opening to a proxy opens everything that the proxy forwards to, also closed addresses, and the rule cannot see that. So the proxy itself must refuse the addresses that have to stay out of reach.
 
 ## A Docker inside a container of the machine
 
@@ -75,6 +78,8 @@ The rule also runs without a machine, as root of the network namespace that it c
 network-rule/rule.sh [--open PROTOCOL:PORT@ADDRESS]... [--close ADDRESS[/PREFIX]]...
 ```
 
+Here the rule cannot learn the addresses of the computer. Name each of them that lies outside the private ranges with `--close`, or its open ports stay reachable.
+
 ## More
 
 - [How the blocks work](docs/how-it-works.md)
@@ -82,7 +87,7 @@ network-rule/rule.sh [--open PROTOCOL:PORT@ADDRESS]... [--close ADDRESS[/PREFIX]
 
 ## Tests
 
-The tests use [Bats](https://github.com/bats-core/bats-core) and need a Linux computer whose Docker may start containers with full rights, and `sudo`. The workflow `tests` runs them on runners of GitHub on every push.
+The tests use [Bats](https://github.com/bats-core/bats-core) and need a Linux computer with control groups of version 2, a Docker that may start containers with full rights, `sudo` and `python3`. The workflow `tests` runs them on runners of GitHub on every push, and a person can start it by hand.
 
 ```sh
 bats tests

@@ -24,10 +24,11 @@
 #   --open PROTOCOL:PORT@ADDRESS
 #                            Leaves one address and port of the level below
 #                            open; see network-rule/rule.sh.
-#   --close ADDRESS[/PREFIX] Closes one more address or prefix of the level
-#                            below, such as its own addresses.
-#   --range COUNT            Gives the machine COUNT subordinate user numbers,
-#                            so that a machine can run inside it.
+#   --close ADDRESS[/PREFIX] Closes one more address or prefix. The addresses of
+#                            this computer and the networks that it is connected
+#                            to are always closed.
+#   --range COUNT            Gives the machine COUNT subordinate user numbers in
+#                            place of 65536, so that a machine can run inside it.
 #   --cache REGISTRY=ADDRESS The Docker inside gets the images of REGISTRY
 #                            through the image cache at ADDRESS; see
 #                            machine/start.sh. Name the cache as an opening too.
@@ -41,7 +42,8 @@
 #   docker exec -e DOCKER_HOST=unix:///run/user/1000/docker.sock NAME docker ...
 #
 # The machine needs a Docker that may start a container with full rights,
-# control groups of version 2, and the device /dev/net/tun.
+# control groups of version 2, and the device /dev/net/tun. The program "ip"
+# must be there, and it must show the addresses of the level below.
 
 set -eu
 
@@ -68,8 +70,8 @@ check_name() {
     fail "'$1' is not a name that Docker accepts for a container"
 }
 
-# A path of the level below must be absolute, because Docker takes a relative
-# one as the name of a volume.
+# A path must be absolute, because Docker takes a relative one as the name of
+# a volume.
 check_path() { # $1 = option, $2 = path
   case $2 in
     /*) ;;
@@ -77,17 +79,32 @@ check_path() { # $1 = option, $2 = path
   esac
 }
 
+# The addresses of this computer, each with the prefix of its network, so that
+# the networks that it is connected to are closed as well.
+own_addresses() {
+  ip -o addr show scope global | awk '{ print $4 }'
+}
+
 start() {
   [ $# -ge 1 ] || usage
   machine=$1
   shift
   check_name "$machine"
-  set -- "$@" --end-of-options
+  command -v ip >/dev/null || fail "the program 'ip' is needed to learn the addresses of this computer, which the machine closes"
+  addresses=$(own_addresses)
+  [ -n "$addresses" ] || fail "the program 'ip' shows no address of this computer, so the machine cannot close them"
   options=""
   inside=""
   cgroupns=private
-  while [ "$1" != --end-of-options ]; do
-    [ $# -ge 3 ] || fail "$1 needs a value"
+  for address in $addresses; do
+    inside="$inside --close $address"
+  done
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --data | --disk | --hand | --hide | --open | --close | --range | --cache | --cgroup) ;;
+      *) fail "unknown option '$1'" ;;
+    esac
+    [ $# -ge 2 ] || fail "$1 needs a value"
     option=$1
     value=$2
     shift 2
@@ -107,11 +124,16 @@ start() {
         inside="$inside --disk /machine-data.img"
         ;;
       --hand)
-        check_path "$option" "$value"
+        printf '%s\n' "$value" | grep -Eq '^/[^:]*:/[^:]+(:ro)?$' ||
+          fail "--hand needs FROM:TO or FROM:TO:ro with absolute paths, not '$value'"
+        [ -e "${value%%:*}" ] || fail "'${value%%:*}' does not exist"
         options="$options -v $value"
         ;;
       --hide)
         check_path "$option" "$value"
+        case $value in
+          *,*) fail "the path of --hide holds a comma: '$value'" ;;
+        esac
         options="$options --mount type=tmpfs,dst=$value,tmpfs-mode=0555"
         ;;
       --open | --close | --range | --cache)
@@ -121,7 +143,6 @@ start() {
         inside="$inside $option $value"
         cgroupns=host
         ;;
-      *) fail "unknown option '$option'" ;;
     esac
   done
 
@@ -129,7 +150,10 @@ start() {
   # them to hand out namespaces and control groups. These rights count only
   # inside the machine. The programs of this repository are handed in
   # read-only.
-  # shellcheck disable=SC2086 # options and inside are lists of words without spaces
+  # The lists options and inside hold words without spaces, and no word of
+  # them may become the names of files.
+  set -f
+  # shellcheck disable=SC2086 # the split into words is wanted
   docker run -d --name "$machine" --label "$label=1" \
     --privileged --cgroupns="$cgroupns" --user 0:0 \
     -v "$top/machine/start.sh:/opt/company-isolation/machine/start.sh:ro" \

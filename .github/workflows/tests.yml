@@ -16,14 +16,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: fetch the commit
-        env:
-          TOKEN: ${{ github.token }}
-        run: |
-          git init -q .
-          authorization=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
-          git -c "http.extraheader=AUTHORIZATION: basic $authorization" fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
-          git checkout -q FETCH_HEAD
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: check the programs as POSIX shell
         run: docker run --rm -v "$PWD:/mnt:ro" "$SHELLCHECK_IMAGE" --shell=sh machine/machine.sh machine/start.sh machine/docker-for-a-container/xtables network-rule/rule.sh
       - name: check the tests as Bash
@@ -37,14 +32,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
-      - name: fetch the commit
-        env:
-          TOKEN: ${{ github.token }}
-        run: |
-          git init -q .
-          authorization=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
-          git -c "http.extraheader=AUTHORIZATION: basic $authorization" fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
-          git checkout -q FETCH_HEAD
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: fetch Bats
         run: |
           git clone -q --depth 1 --branch "$BATS_VERSION" https://github.com/bats-core/bats-core "$RUNNER_TEMP/bats"

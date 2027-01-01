@@ -15,7 +15,8 @@
 #   --disk FILE      The data of the Docker lies in the file system inside
 #                    FILE, which is mounted over the data folder.
 #   --range COUNT    The user "rootless" gets COUNT subordinate user and
-#                    group numbers, so that a machine can run inside it.
+#                    group numbers in place of the 65536 of the image, so that
+#                    a machine can run inside it.
 #   --cgroup PATH    The control group of this machine, for a machine that
 #                    runs inside another machine and sees its control groups
 #                    (it is started with --cgroupns=host). PATH lies below
@@ -90,7 +91,8 @@ while [ $# -gt 0 ]; do
       ;;
     --range)
       [ $# -ge 2 ] || fail "--range needs a value"
-      printf '%s\n' "$2" | grep -Eq '^[1-9][0-9]{0,9}$' || fail "--range needs a whole number above 0, not '$2'"
+      { printf '%s\n' "$2" | grep -Eq '^[1-9][0-9]{4,8}$' && [ "$2" -ge 65536 ]; } ||
+        fail "--range needs a whole number of at least 65536, not '$2'"
       range=$2
       shift 2
       ;;
@@ -102,6 +104,8 @@ done
 [ -f /sys/fs/cgroup/cgroup.controllers ] ||
   fail "the level below offers no control groups of version 2, which the machine needs"
 [ -c /dev/net/tun ] || fail "the level below gives no device /dev/net/tun, which the machine needs"
+su "$user" -s /bin/sh -c ': <>/dev/net/tun' 2>/dev/null ||
+  fail "the user $user may not open the device /dev/net/tun, which the machine needs"
 
 # 1. The network rule, before anything else.
 # shellcheck disable=SC2086 # rule_args is a list of words without spaces
@@ -115,8 +119,9 @@ if [ -x /usr/local/bin/rootlesskit ] && [ ! -e /usr/bin/rootlesskit ]; then
 fi
 
 # 3. No program may give root rights back to the user after the drop. The two
-# helpers that write the maps of a user namespace are the only exception.
-find / -xdev -type f \( -perm -4000 -o -perm -2000 \) ! -path /usr/bin/newuidmap ! -path /usr/bin/newgidmap 2>/dev/null |
+# helpers that write the maps of a user namespace, newuidmap and newgidmap,
+# keep their rights, because the image gives them as file capabilities.
+find / -xdev -type f \( -perm -4000 -o -perm -2000 \) 2>/dev/null |
   while read -r file; do
     chmod ug-s "$file"
   done
@@ -128,19 +133,19 @@ if [ -n "$disk" ]; then
   [ -f "$disk" ] || fail "the disk file '$disk' does not exist inside the machine"
   # The /dev of a container holds only the loop devices that existed when it
   # started, and the kernel makes new ones when they are asked for. So the
-  # next free one is asked for, its device file is made where it is missing,
-  # and a device that another machine took meanwhile leads to one more try.
+  # next free one is asked for, and its device file is made where it is
+  # missing. Only root may open it, because the kernel can give the same
+  # device to another machine. When that happens, the next one is taken.
   tries=0
   until mount -o loop,discard "$disk" "$data" 2>/dev/null; do
     tries=$((tries + 1))
-    [ "$tries" -le 5 ] || fail "the file system inside '$disk' could not be mounted"
-    losetup -f >/dev/null 2>&1 || :
-    for device in /sys/block/loop*; do
-      [ -e "/dev/${device##*/}" ] && continue
-      numbers=$(cat "$device/dev")
-      mknod "/dev/${device##*/}" b "${numbers%:*}" "${numbers#*:}"
-    done
+    [ "$tries" -le 20 ] || fail "the file system inside '$disk' could not be mounted"
     sleep 0.2
+    device=$(losetup -f 2>/dev/null) || continue
+    if [ ! -e "$device" ]; then
+      numbers=$(cat "/sys/block/${device##*/}/dev") || continue
+      mknod -m 600 "$device" b "${numbers%:*}" "${numbers#*:}"
+    fi
   done
 fi
 chown "$user:$user" "$data"
@@ -165,13 +170,13 @@ done
 hand_down() { # $1 = folder of a control group; enables its controllers for its children
   # shellcheck disable=SC2013 # the file holds one line of words
   for controller in $(cat "$1/cgroup.controllers"); do
-    attempts=0
+    tries=0
     # A controller is enabled only while the folder holds no process. A
     # process that joins the folder meanwhile, such as one of docker exec
     # during the start, is moved on to init.
     until echo "+$controller" >"$1/cgroup.subtree_control" 2>/dev/null; do
-      attempts=$((attempts + 1))
-      if [ "$attempts" -gt 20 ]; then
+      tries=$((tries + 1))
+      if [ "$tries" -gt 20 ]; then
         say "the control group part '$controller' cannot be handed down below ${1#/sys/fs/cgroup}"
         break
       fi
