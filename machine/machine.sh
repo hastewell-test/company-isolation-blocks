@@ -144,14 +144,17 @@ start() {
 
   # The machine is started with full rights, because the Docker inside needs
   # them to hand out namespaces and control groups. These rights count only
-  # inside the machine. The programs of this repository are handed in
-  # read-only.
+  # inside the machine. Full rights alone would also switch off the filter of
+  # Docker for the calls to the kernel, so the machine gets a filter of its
+  # own, which docs/how-it-works.md explains. The programs of this repository
+  # are handed in read-only.
   # The lists options and inside hold words without spaces, and no word of
   # them may become the names of files.
   set -f
   # shellcheck disable=SC2086 # the split into words is wanted
   docker run -d --name "$machine" --label "$label=1" \
-    --privileged --cgroupns="$cgroupns" --user 0:0 \
+    --privileged --security-opt "seccomp=$top/machine/system-calls.json" \
+    --cgroupns="$cgroupns" --user 0:0 \
     -v "$top/machine/start.sh:/opt/company-isolation/machine/start.sh:ro" \
     -v "$top/network-rule/rule.sh:/opt/company-isolation/network-rule/rule.sh:ro" \
     -v "$top/machine/docker-for-a-container:/opt/company-isolation/docker-for-a-container:ro" \

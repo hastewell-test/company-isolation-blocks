@@ -163,15 +163,19 @@ nameservers=$(awk '$1 == "nameserver" { print $2 }' /etc/resolv.conf 2>/dev/null
 
 # The gateways and the directly connected networks of this namespace. They
 # belong to the level below.
+no_routes="the routes of this network namespace cannot be read, so its own networks cannot be closed"
+default_routes=$(ip -4 route show default 2>/dev/null) || fail "$no_routes"
+link_routes=$(ip -4 route show scope link 2>/dev/null) || fail "$no_routes"
 own_v4=$(
-  ip -4 route show default 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "via") print $(i + 1) }'
-  ip -4 route show scope link 2>/dev/null | awk '$1 != "default" { print $1 }'
+  printf '%s\n' "$default_routes" | awk '{ for (i = 1; i < NF; i++) if ($i == "via") print $(i + 1) }'
+  printf '%s\n' "$link_routes" | awk '$1 != "default" { print $1 }'
 )
 own_v6=""
 if [ "$has_v6" = yes ]; then
+  routes=$(ip -6 route show 2>/dev/null) || fail "$no_routes"
   own_v6=$(
-    ip -6 route show default 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "via") print $(i + 1) }'
-    ip -6 route show 2>/dev/null | awk '$1 != "default" && $1 !~ /^(fe80|ff)/ && $1 != "::1" && $1 !~ /^(unreachable|anycast|local|multicast)$/ { print $1 }'
+    printf '%s\n' "$routes" | awk '{ for (i = 1; i < NF; i++) if ($i == "via") print $(i + 1) }'
+    printf '%s\n' "$routes" | awk '$1 != "default" && $1 !~ /^(fe80|ff)/ && $1 != "::1" && $1 !~ /^(unreachable|anycast|local|multicast|nexthop)$/ { print $1 }'
   )
 fi
 
@@ -241,18 +245,17 @@ rules_for() { # $1 = 4 or 6
 
 load() { # $1 = 4 or 6
   if [ "$1" = 4 ]; then tool=iptables; else tool=ip6tables; fi
-  rules_for "$1" >"/tmp/$name.v$1"
-  "$tool-$backend-restore" -w <"/tmp/$name.v$1" ||
+  rules=$(rules_for "$1")
+  printf '%s\n' "$rules" | "$tool-$backend-restore" -w ||
     fail "the rules for IPv$1 were not taken by $tool-$backend-restore"
   # Read the rules back: the three closed policies and every line must be there.
-  "$tool-$backend-save" -t filter >"/tmp/$name.v$1.read"
+  in_force=$("$tool-$backend-save" -t filter)
   for policy in ":INPUT DROP" ":FORWARD DROP" ":OUTPUT DROP"; do
-    grep -q "^$policy " "/tmp/$name.v$1.read" || fail "IPv$1: the policy '$policy' is not in force after loading"
+    printf '%s\n' "$in_force" | grep -q "^$policy " || fail "IPv$1: the policy '$policy' is not in force after loading"
   done
-  wanted=$(grep -c '^-A ' "/tmp/$name.v$1")
-  found=$(grep -c '^-A ' "/tmp/$name.v$1.read")
+  wanted=$(printf '%s\n' "$rules" | grep -c '^-A ')
+  found=$(printf '%s\n' "$in_force" | grep -c '^-A ')
   [ "$wanted" = "$found" ] || fail "IPv$1: $wanted rules were written and $found are in force"
-  rm -f "/tmp/$name.v$1" "/tmp/$name.v$1.read"
 }
 
 # IPv6 first: if it fails, IPv4 is still untouched and the caller stops.

@@ -21,7 +21,7 @@ machine/machine.sh end NAME
 machine/machine.sh list
 ```
 
-`start` prints the name when the Docker inside is ready. `end` stops everything inside and removes the machine. `list` shows every machine on this Docker, also one that a broken start or run left behind.
+`start` prints the name when the Docker inside is ready. `end` stops everything inside and removes the machine. `list` shows every machine on this Docker, also one that a broken start or run left behind. A machine runs only once: when it has stopped, for example because the computer was switched off, end it and start a new one. What must stay is kept with `--data` or `--disk`.
 
 The Docker inside a machine is reached with:
 
@@ -32,7 +32,7 @@ docker exec -e DOCKER_HOST=unix:///run/user/1000/docker.sock NAME docker ...
 | Option | What it does |
 | --- | --- |
 | `--data FOLDER` | The data of the Docker inside lies in `FOLDER` of the computer, so that the next machine finds it. `FOLDER` must lie on a file system of Linux. A folder of Windows, as Docker Desktop shows it, does not work. |
-| `--disk FILE` | The data of the Docker inside lies in the file system inside `FILE`. The file must hold a file system, such as one made by `mkfs.ext4`. It works only for a machine on the computer itself, and not for a machine inside another one. |
+| `--disk FILE` | The data of the Docker inside lies in the file system inside `FILE`. The file must hold a file system, made by `mkfs.ext4`. The start puts it in place and takes the file itself away from the inside. So never hand in a folder that holds the file. It works only for a machine on the computer itself, and not for a machine inside another one. |
 | `--hand FROM:TO[:ro]` | Hands the folder `FROM` of the computer into the machine at `TO`, read-only with `:ro`. |
 | `--hide TO` | Hides the folder `TO` inside the machine behind an empty one. |
 | `--open PROTOCOL:PORT@ADDRESS` | Leaves one address and port of the computer or its network open, such as `tcp:3128@10.1.0.4`. |
@@ -46,6 +46,8 @@ A hide or a read-only folder holds only when it is given here, at the start of t
 An opening must not lie in `100.64.0.0/10`, because the networks inside the machine use that range. The start stops with a reason when it does. So a machine inside another machine cannot open an address in the networks of the outer one. Hand it a folder with a socket file instead, as [How the blocks work](docs/how-it-works.md) describes.
 
 An opening to a proxy opens everything that the proxy forwards to, also closed addresses, and the rule cannot see that. So the proxy itself must refuse the addresses that have to stay out of reach.
+
+A few calls to the kernel are refused for everything inside, because they lead past the wall: sockets to a hypervisor, the keys that the kernel keeps for a user, and `io_uring`. An old program for 32-bit Intel processors that opens its connections with the call `socketcall` has no network inside. [How the blocks work](docs/how-it-works.md) explains why.
 
 ## A Docker inside a container of the machine
 
@@ -87,7 +89,7 @@ Here the rule cannot learn the addresses of the computer. Name each of them that
 
 ## Tests
 
-The tests use [Bats](https://github.com/bats-core/bats-core) and need a Linux computer with control groups of version 2, a Docker that may start containers with full rights, `sudo` and `python3`. The workflow `tests` runs them on runners of GitHub on every push, and a person can start it by hand.
+The tests use [Bats](https://github.com/bats-core/bats-core) and need a Linux computer with control groups of version 2, a Docker that may start containers with full rights, `sudo`, `python3` and `getcap`. The workflow `tests` runs them on runners of GitHub on every push, and a person can start it by hand.
 
 ```sh
 bats tests

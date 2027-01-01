@@ -12,14 +12,24 @@ Three levels meet in a machine:
 
 The machine container needs the full rights in two ways. The start program uses them to prepare the machine. After that, the container keeps writable control groups and system folders, and its Docker needs those to start containers with full rights inside. The user itself holds none of the rights: it runs without any capability of the machine container.
 
+## The calls to the kernel that are refused
+
+Full rights switch off the filter that Docker puts on the calls to the kernel. So the machine container gets a filter of its own, `machine/system-calls.json`. Every program inside inherits it, at every depth, and nobody can take it off. It lets everything pass except these calls:
+
+- **A socket to the hypervisor** (`AF_VSOCK`). On a computer that is a virtual machine, such as the one of Docker Desktop, it leads to the computer below. The network rule cannot see it, because such a socket does not pass through the tables of the firewall.
+- **`io_uring_setup` and `socketcall`**, because both can make a socket in a way that this filter cannot look into. Programs that know `io_uring` work without it. `socketcall` exists only for 32-bit programs on Intel processors.
+- **The keys of a user** (`add_key`, `keyctl`, `request_key`). The user inside has user number 1000, and the kernel keeps one set of keys for each user number of the computer.
+
+Docker refuses the keys, `io_uring` and the sockets to the hypervisor in every ordinary container too.
+
 ## The start program
 
-`machine/start.sh` is the first program of the machine container. It starts as real root of the container and does, in this order:
+`machine/start.sh` is the first program of the machine container. It starts as real root of the container. It works in folders that belong to the user after the first start, so it refuses to start the same container a second time. It does, in this order:
 
 1. It puts the network rule in force. If that fails, the machine does not start.
 2. It moves `rootlesskit` to `/usr/bin/rootlesskit`. Ubuntu 24.04 and newer let an ordinary user make a user namespace only through a program at that path, with a rule that Ubuntu ships. The public image has the program at another path.
 3. It takes the setuid and setgid bits from every program of the image, so that no program gives root rights back after the drop. `newuidmap` and `newgidmap`, which write the maps of a user namespace, keep their rights, because the image gives them as file capabilities.
-4. It prepares the data folder, and with `--disk` it mounts the file system of the disk file over it. Only root of the machine container may open the device of the disk file.
+4. It prepares the data folder, and with `--disk` it mounts the file system of the disk file over it. Programs with the setuid bit and device files in that file system count for nothing, only root of the machine container may open the device of the disk file, and the file itself is taken out of the container. So the inside reaches the file only through the mounted file system, also when the file belongs to user 1000 of the computer.
 5. With `--range` it gives the user another count of user numbers in place of the 65536 of the image, so that a machine can run inside it.
 6. It hands a part of the control group of the machine to the user: `inside/wall` for its own Docker and `inside/claude` for a Docker inside one of its containers. The path of the second is written to `/run/machine-cgroup-parent`.
 7. It writes the settings of the Docker of the user: the ranges of its networks, and the settings files of the image caches.
@@ -57,7 +67,7 @@ A program on the computer that listens on a socket file can be reached from insi
 
 A Docker without root rights puts its containers into its own control group, where its own programs run. So a machine that runs in the Docker of another machine cannot hand down control groups from its own place. It is started with the control groups of the outer machine in view (`--cgroup`, which also makes `machine.sh` start it with `--cgroupns=host`) and takes a folder below the part that the outer machine hands to its inside.
 
-A machine inside a machine cannot mount a disk file, because Linux allows that only to real root. So the computer mounts the file, gives the top of its file system to user 1000, and hands the folder into the outer machine with `--hand`. The inner machine takes that folder with `--data`.
+A machine inside a machine cannot mount a disk file, because Linux allows that only to real root. So the computer mounts the file with the options `nosuid` and `nodev`, gives the top of its file system to user 1000, and hands the folder into the outer machine with `--hand`. The inner machine takes that folder with `--data`.
 
 ## The end
 

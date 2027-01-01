@@ -267,11 +267,11 @@ try_refused_calls() { # the arguments = the command that runs a program in the p
 }
 
 @test "a disk file is out of reach inside, also when it belongs to the user inside, and its file system gives no root rights" {
-  local round options disk="$BATS_TEST_TMPDIR/disk.img"
+  local options disk="$BATS_TEST_TMPDIR/disk.img"
   truncate -s 1G "$disk"
   mkfs.ext4 -q -F "$disk"
   sudo chown 1000:1000 "$disk"
-  for round in first second; do
+  for _ in first-start second-start; do
     "$MACHINE" start "$PREFIX-reach" --disk "$disk" >/dev/null
     copy_images "$PREFIX-reach" "$UBUNTU"
     options=$(docker exec "$PREFIX-reach" awk '$2 == "/home/rootless/.local/share/docker" { print $3 "," $4 "," }' /proc/mounts)

@@ -107,7 +107,13 @@ done
 su "$user" -s /bin/sh -c ': <>/dev/net/tun' 2>/dev/null ||
   fail "the user $user may not open the device /dev/net/tun, which the machine needs"
 
-# 1. The network rule, before anything else.
+# The steps below trust what they find, and after the first start the user has
+# had its folders in its hands. So a machine starts only once.
+started=/etc/machine-has-started
+[ ! -e "$started" ] || fail "this machine has run before and does not start again; end it and start a new one"
+touch "$started"
+
+# 1. The network rule, before anything else of the machine.
 # No word of the list rule_args may become the names of files.
 set -f
 # shellcheck disable=SC2086 # rule_args is a list of words without spaces
@@ -140,7 +146,7 @@ if [ -n "$disk" ]; then
   # missing. Only root may open it, because the kernel can give the same
   # device to another machine. When that happens, the next one is taken.
   tries=0
-  until mount -o loop,discard "$disk" "$data" 2>/dev/null; do
+  until mount -t ext4 -o loop,discard,nosuid,nodev "$disk" "$data" 2>/dev/null; do
     tries=$((tries + 1))
     [ "$tries" -le 20 ] || fail "the file system inside '$disk' could not be mounted"
     sleep 0.2
@@ -150,6 +156,10 @@ if [ -n "$disk" ]; then
       mknod -m 600 "$device" b "${numbers%:*}" "${numbers#*:}"
     fi
   done
+  # The user must not reach the file itself, whoever owns it on the level
+  # below, because root mounts again at the next start what lies in it.
+  umount "$disk"
+  rm "$disk"
 fi
 chown "$user:$user" "$data"
 
