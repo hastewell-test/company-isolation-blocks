@@ -1,0 +1,53 @@
+# Runs the checks and the tests of the blocks on runners of GitHub, on every
+# push and when a person starts it by hand.
+name: tests
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  BATS_VERSION: v1.14.0
+  BATS_COMMIT: eb7f42f8d608ac693d7a4b67474f6714ea68cfc5
+  SHELLCHECK_IMAGE: koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149
+jobs:
+  shellcheck:
+    name: shellcheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: fetch the commit
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          authorization=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git -c "http.extraheader=AUTHORIZATION: basic $authorization" fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - name: check the programs as POSIX shell
+        run: docker run --rm -v "$PWD:/mnt:ro" "$SHELLCHECK_IMAGE" --shell=sh machine/machine.sh machine/start.sh machine/docker-for-a-container/xtables network-rule/rule.sh
+      - name: check the tests as Bash
+        run: docker run --rm -v "$PWD:/mnt:ro" "$SHELLCHECK_IMAGE" --shell=bash tests/helpers.bash tests/machine.bats tests/network-rule.bats
+  tests:
+    name: tests ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-24.04, ubuntu-26.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - name: fetch the commit
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          authorization=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git -c "http.extraheader=AUTHORIZATION: basic $authorization" fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - name: fetch Bats
+        run: |
+          git clone -q --depth 1 --branch "$BATS_VERSION" https://github.com/bats-core/bats-core "$RUNNER_TEMP/bats"
+          [ "$(git -C "$RUNNER_TEMP/bats" rev-parse HEAD)" = "$BATS_COMMIT" ]
+      - name: run the tests
+        run: '"$RUNNER_TEMP/bats/bin/bats" --timing --print-output-on-failure tests'

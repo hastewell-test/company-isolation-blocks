@@ -1,0 +1,62 @@
+# How the blocks work
+
+This file explains how the machine and the network rule keep what runs inside away from the computer, and why they are built this way. The README says how they are used.
+
+## The levels
+
+Three levels meet in a machine:
+
+1. **The computer** with its Docker. It starts the machine container with full rights.
+2. **The machine container.** It holds a Docker that runs as the ordinary user `rootless` (user number 1000) inside a user namespace made by `rootlesskit`. Root inside this Docker is user 1000 outside it, so it has no rights over the computer.
+3. **The containers of that Docker.** They may have full rights, because these rights count only inside the user namespace. One of them can hold a Docker of its own, such as Claude's dev container.
+
+The full rights of the machine container are needed so that its Docker can hand out namespaces and control groups. They are used only by the start program, before anything of the inside runs.
+
+## The start program
+
+`machine/start.sh` is the first program of the machine container. It starts as real root of the container and does, in this order:
+
+1. It puts the network rule in force. If that fails, the machine does not start.
+2. It moves `rootlesskit` to `/usr/bin/rootlesskit`. Ubuntu 24.04 and newer let an ordinary user make a user namespace only through a program at that path, with a rule that Ubuntu ships. The public image has the program at another path.
+3. It takes the setuid and setgid bits from every program of the image, except from `newuidmap` and `newgidmap`, so that no program gives root rights back after the drop.
+4. It prepares the data folder, and with `--disk` it mounts the file system of the disk file over it.
+5. With `--range` it gives the user more user numbers, so that a machine can run inside it.
+6. It hands a part of the control group of the machine to the user: `inside/wall` for its own Docker and `inside/claude` for a Docker inside one of its containers. The path of the second is written to `/run/machine-cgroup-parent`.
+7. It writes the settings of the Docker of the user: the ranges of its networks, and the settings files of the image caches.
+8. It becomes the user, with an environment built anew, and starts the Docker through the start script of the image.
+
+## Why the network rule sits in the machine container
+
+The Docker inside the machine reaches the network through `slirp4netns`, a program that runs as user 1000 in the network namespace of the machine container and opens every connection there as an ordinary connection of its own. So a rule in that namespace sees every connection that leaves the machine, from every depth.
+
+Root of that namespace is real root of the machine container. After the drop, nothing inside the machine has that root: the user has no rights over the namespace, and a container with full rights inside is root only of its own user namespace. So nobody inside can change the rule, also not root in a container with full rights.
+
+## What the rule closes and opens
+
+The rule writes only the table `filter` of the namespace, for IPv4 and for IPv6 alike. Nothing can connect in, and nothing is forwarded. For connections out, it checks in this order:
+
+1. The loopback device and answers to allowed connections are open.
+2. The openings that the caller names are open.
+3. The name servers of `/etc/resolv.conf` are open on port 53.
+4. The addresses that the caller closes, the gateway and the directly connected networks of the namespace, and fixed lists of special ranges are closed. The IPv4 list holds the local and private ranges and one service address of Microsoft Azure (`168.63.129.16`). The IPv6 list holds the special ranges inside `2000::/3`.
+5. Everything else of IPv4 is open. Of IPv6, only `2000::/3`, the global addresses, is open.
+
+A closed address is answered at once with "administratively prohibited", so a program does not wait for a timeout.
+
+The rule cannot learn every address of the computer by itself, such as the address of the computer on its own network or a public address in front of it. The caller names them with `--close`.
+
+## Why the networks inside use 100.64.0.0/10
+
+Inside the machine, `slirp4netns` and the Docker of the machine have networks of their own. If such a network used the range of an opening, a connection to the opening would stay inside and never reach the computer. So the start program moves these networks into `100.64.0.0/10`, which the rule closes anyway, and it refuses an opening in that range. The machine itself uses `100.64.0.0/16`. A Docker inside one of its containers should use another part of the range.
+
+## A connection through a folder
+
+A program on the computer that listens on a socket file can be reached from inside without any opening: the folder that holds the socket is handed into the machine with `--hand` and from there into the container that needs it.
+
+## A machine inside a machine
+
+A Docker without root rights puts its containers into its own control group, where its own programs run. So a machine that runs in the Docker of another machine cannot hand down control groups from its own place. It is started with the control groups of the outer machine in view (`--cgroup`, which also makes `machine.sh` start it with `--cgroupns=host`) and takes a folder below the part that the outer machine hands to its inside.
+
+## The end
+
+`machine.sh end` removes the machine container. Everything inside ends with it, because it all runs in its namespaces. When containers inside write much to a disk file, the end waits until their data has reached the file, which can take several seconds.

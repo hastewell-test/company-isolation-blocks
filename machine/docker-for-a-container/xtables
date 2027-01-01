@@ -1,0 +1,15 @@
+#!/bin/sh
+# Runs the firewall program of the machine image inside any container of the
+# machine, with the libraries of the machine image. The name it is called by
+# (iptables, ip6tables-restore and so on) chooses what it does.
+# The machine image is handed in read-only at /opt/machine.
+for loader in /opt/machine/lib/ld-musl-*.so.1; do
+  break
+done
+[ -x "$loader" ] || {
+  echo "xtables: the loader of the machine image is missing under /opt/machine/lib" >&2
+  exit 1
+}
+export XTABLES_LIBDIR=/opt/machine/usr/lib/xtables
+exec "$loader" --library-path /opt/machine/lib:/opt/machine/usr/lib \
+  --argv0 "${0##*/}" /opt/machine/usr/sbin/xtables-nft-multi "$@"
