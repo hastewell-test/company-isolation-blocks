@@ -79,19 +79,15 @@ check_path() { # $1 = option, $2 = path
   esac
 }
 
-# The addresses of this computer, each with the prefix of its network, so that
-# the networks that it is connected to are closed as well.
-own_addresses() {
-  ip -o addr show scope global | awk '{ print $4 }'
-}
-
 start() {
   [ $# -ge 1 ] || usage
   machine=$1
   shift
   check_name "$machine"
   command -v ip >/dev/null || fail "the program 'ip' is needed to learn the addresses of this computer, which the machine closes"
-  addresses=$(own_addresses)
+  # Each address comes with the prefix of its network, so that the networks that
+  # this computer is connected to are closed as well.
+  addresses=$(ip -o addr show scope global | awk '{ print $4 }')
   [ -n "$addresses" ] || fail "the program 'ip' shows no address of this computer, so the machine cannot close them"
   options=""
   inside=""

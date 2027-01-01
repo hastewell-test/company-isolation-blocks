@@ -108,8 +108,11 @@ su "$user" -s /bin/sh -c ': <>/dev/net/tun' 2>/dev/null ||
   fail "the user $user may not open the device /dev/net/tun, which the machine needs"
 
 # 1. The network rule, before anything else.
+# No word of the list rule_args may become the names of files.
+set -f
 # shellcheck disable=SC2086 # rule_args is a list of words without spaces
 "$rule" $rule_args || fail "the network rule is not in force, so the machine does not start"
+set +f
 
 # 2. Ubuntu 24.04 and newer let a user without root rights make a user
 # namespace only through a program at a path that Ubuntu names. The public
