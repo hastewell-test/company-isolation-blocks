@@ -11,13 +11,17 @@
 
 set -eu
 
-ip -o addr show | awk '$4 !~ /^(127\.|::1\/|fe80:)/ { print $4 }'
+# Each answer is kept before it is used, so that the program ends with an error
+# when one of them cannot be read.
+addresses=$(ip -o addr show)
+links=$(ip -o link show)
+routes_v4=$(ip -4 route show)
+routes_v6=$(ip -6 route show)
 
-points=$(ip -o link show | awk '/[<,]POINTOPOINT[,>]/ { sub(/[:@].*/, "", $2); print $2 }')
-{
-  ip -4 route show
-  ip -6 route show
-} | awk -v points="$points" '
+printf '%s\n' "$addresses" | awk '$4 !~ /^(127\.|::1\/|fe80:)/ { print $4 }'
+
+points=$(printf '%s\n' "$links" | awk '/[<,]POINTOPOINT[,>]/ { sub(/[:@].*/, "", $2); print $2 }')
+printf '%s\n' "$routes_v4" "$routes_v6" | awk -v points="$points" '
   BEGIN { split(points, names); for (i in names) is_point[names[i]] = 1 }
   $1 ~ /^[0-9a-f:.]+(\/[0-9]+)?$/ && $1 !~ /^(fe80|ff)/ {
     device = ""

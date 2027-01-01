@@ -139,13 +139,15 @@ refuses() { # $1 = arguments, $2 = reason
 
 # Tries three calls of the kernel that the machine refuses: a socket to the
 # hypervisor, the keys of a user, and the ring for input and output, which
-# could make a socket too. Prints one word for each. A filter answers with the
+# could make a socket too. The socket is tried twice, because the kernel
+# ignores the upper half of the number that names its kind. Prints one word for each. A filter answers with the
 # error 38 (no such call) or 1 (not allowed); the kernel answers with others.
 try_refused_calls() { # the arguments = the command that runs a program in the place
   # shellcheck disable=SC2016 # the variables belong to Perl
   "$@" perl -e '
-    my $keyctl = `uname -m` =~ /x86_64/ ? 250 : 219;
-    print socket(my $socket, 40, 1, 0) ? "made" : "refused";
+    my ($keyctl, $socket) = `uname -m` =~ /x86_64/ ? (250, 41) : (219, 198);
+    print syscall($socket, 40, 1, 0) >= 0 ? "made" : "refused";
+    print syscall($socket, 40 + 2 ** 32, 1, 0) >= 0 ? " made" : " refused";
     print syscall($keyctl, 0, -4, 1) > 0 ? " made" : " refused";
     syscall(425, 0, 0);
     print $! == 38 || $! == 1 ? " refused" : " made";'
@@ -153,7 +155,7 @@ try_refused_calls() { # the arguments = the command that runs a program in the p
 
 @test "the sockets to the hypervisor and the keys of the computer are out of reach inside, while the same calls work outside" {
   run try_refused_calls docker run --rm --privileged "$UBUNTU"
-  [ "$output" = "made made made" ]
+  [ "$output" = "made made made made" ]
   "$MACHINE" start "$PREFIX-calls" >/dev/null
   start_claude_docker "$PREFIX-calls" "$PREFIX-calls-dev"
   docker save "$UBUNTU" | claude "$PREFIX-calls" "$PREFIX-calls-dev" load >/dev/null
@@ -161,11 +163,11 @@ try_refused_calls() { # the arguments = the command that runs a program in the p
   run docker exec -u rootless "$PREFIX-calls" grep '^Seccomp:' /proc/self/status
   [ "$output" = "$(printf 'Seccomp:\t2')" ]
   run try_refused_calls inside "$PREFIX-calls" run --rm "$UBUNTU"
-  [ "$output" = "refused refused refused" ]
+  [ "$output" = "refused refused refused refused" ]
   run try_refused_calls inside "$PREFIX-calls" run --rm --privileged --pid=host "$UBUNTU"
-  [ "$output" = "refused refused refused" ]
+  [ "$output" = "refused refused refused refused" ]
   run try_refused_calls claude "$PREFIX-calls" "$PREFIX-calls-dev" run --rm --privileged "$UBUNTU"
-  [ "$output" = "refused refused refused" ]
+  [ "$output" = "refused refused refused refused" ]
   "$MACHINE" end "$PREFIX-calls"
 }
 

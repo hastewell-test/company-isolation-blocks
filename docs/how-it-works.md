@@ -16,7 +16,7 @@ The machine container needs the full rights in two ways. The start program uses 
 
 Full rights switch off the filter that Docker puts on the calls to the kernel. So the machine container gets a filter of its own, `machine/system-calls.json`. Every program inside inherits it, at every depth, and nobody can take it off. It lets everything pass except these calls:
 
-- **A socket to the hypervisor** (`AF_VSOCK`). On a computer that is a virtual machine, such as the one of Docker Desktop, it leads to the computer below. The network rule cannot see it, because such a socket does not pass through the tables of the firewall.
+- **A socket to the hypervisor** (`AF_VSOCK`). On a computer that is a virtual machine, such as the one of Docker Desktop, it leads to the computer below. The network rule cannot see it, because such a socket does not pass through the tables of the firewall. The kernel reads only the lower half of the number that names the kind of socket, so the filter compares only that half too.
 - **`io_uring_setup` and `socketcall`**, because both can make a socket in a way that this filter cannot look into. Programs that know `io_uring` usually work without it. `socketcall` exists only for 32-bit programs on Intel processors. Most of them open every connection with it, so they have no network inside.
 - **The keys of a user** (`add_key`, `keyctl`, `request_key`). The user inside has user number 1000, and the kernel keeps one set of keys for each user number of the computer.
 
@@ -53,7 +53,7 @@ The rule writes only the table `filter` of the namespace, for IPv4 and for IPv6 
 
 A closed address is answered at once with "administratively prohibited", so a program does not wait for a timeout.
 
-The rule runs inside the machine container, so it cannot learn the addresses of the computer by itself. So `machine.sh` first runs `machine/networks-of-the-computer.sh` in the network of the computer, through its Docker, and passes what it prints to the rule: each address with its network, and each network that the computer reaches on a link without a gateway. It leaves out the networks on a device from point to point, because a VPN leads parts of the whole internet through such a device. Private addresses behind a VPN are closed by the fixed lists. What the computer does not know about itself, such as the public address of a router in front of it, the caller names with `--close`. The rule does not change while the machine runs, so it does not know an address that the computer gets later.
+The rule runs inside the machine container, so it cannot learn the addresses of the computer by itself. So `machine.sh` first runs `machine/networks-of-the-computer.sh` in the network of the computer, through its Docker, and passes what it prints to the rule: each address with its network, and each network of its main route table that the computer reaches on a link without a gateway. The computer is here the place whose network the Docker uses; a Docker in a container shows the networks of that container. The program leaves out the networks on a device from point to point, because a VPN leads parts of the whole internet through such a device. Private addresses behind a VPN are closed by the fixed lists. What the computer does not know about itself, such as the public address of a router in front of it, the caller names with `--close`. The rule does not change while the machine runs, so it does not know an address that the computer gets later.
 
 ## Why the networks inside use 100.64.0.0/10
 

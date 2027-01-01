@@ -108,6 +108,21 @@ check_place() { # $1 = place
   [[ " ${lines[*]} " != *" 198.41.4.0/24 "* ]]
 }
 
+@test "the reading of the addresses and the networks fails when one of them cannot be read" {
+  # A program ip that fails for the one question that BROKEN names.
+  # shellcheck disable=SC2016 # the variables belong to the program
+  printf '%s\n' '#!/bin/sh' 'case "$*" in "$BROKEN"*) exit 7 ;; esac' 'PATH=${PATH#*:} exec ip "$@"' >"$BATS_TEST_TMPDIR/ip"
+  chmod +x "$BATS_TEST_TMPDIR/ip"
+  local broken wanted
+  for broken in nothing "-o addr" "-o link" "-4 route" "-6 route"; do
+    wanted=7
+    [ "$broken" != nothing ] || wanted=0
+    run docker run --rm -e BROKEN="$broken" -v "$BATS_TEST_TMPDIR/ip:/broken/ip:ro" \
+      -v "$REPOSITORY/machine/networks-of-the-computer.sh:/networks.sh:ro" --entrypoint sh "$IMAGE" -c 'PATH=/broken:$PATH /networks.sh'
+    [ "$status" -eq "$wanted" ]
+  done
+}
+
 @test "a machine that is started from a container closes the addresses of the computer too" {
   run docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$REPOSITORY:$REPOSITORY:ro" -u 0 \
     --entrypoint sh "$IMAGE" "$MACHINE" start "$PREFIX-helper"

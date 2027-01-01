@@ -9,7 +9,7 @@
       "names": ["socket"],
       "action": "SCMP_ACT_ERRNO",
       "errnoRet": 97,
-      "args": [{ "index": 0, "value": 40, "op": "SCMP_CMP_EQ" }]
+      "args": [{ "index": 0, "value": 4294967295, "valueTwo": 40, "op": "SCMP_CMP_MASKED_EQ" }]
     },
     {
       "names": ["socketcall", "io_uring_setup", "add_key", "keyctl", "request_key"],
