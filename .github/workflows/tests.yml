@@ -20,7 +20,7 @@ jobs:
         with:
           persist-credentials: false
       - name: check the programs as POSIX shell
-        run: docker run --rm -v "$PWD:/mnt:ro" "$SHELLCHECK_IMAGE" --shell=sh machine/machine.sh machine/start.sh machine/docker-for-a-container/xtables network-rule/rule.sh
+        run: docker run --rm -v "$PWD:/mnt:ro" "$SHELLCHECK_IMAGE" --shell=sh machine/machine.sh machine/start.sh machine/networks-of-the-computer.sh machine/docker-for-a-container/xtables network-rule/rule.sh
       - name: check the tests as Bash
         run: docker run --rm -v "$PWD:/mnt:ro" "$SHELLCHECK_IMAGE" --shell=bash tests/helpers.bash tests/machine.bats tests/network-rule.bats
   tests:

@@ -24,9 +24,9 @@
 #   --open PROTOCOL:PORT@ADDRESS
 #                            Leaves one address and port of the level below
 #                            open; see network-rule/rule.sh.
-#   --close ADDRESS[/PREFIX] Closes one more address or prefix. The addresses of
-#                            this computer and the networks that it is connected
-#                            to are always closed.
+#   --close ADDRESS[/PREFIX] Closes one more address or prefix. The addresses
+#                            and the networks that the computer has at the start
+#                            are always closed; see networks-of-the-computer.sh.
 #   --range COUNT            Gives the machine COUNT subordinate user numbers in
 #                            place of 65536, so that a machine can run inside it.
 #   --cache REGISTRY=ADDRESS The Docker inside gets the images of REGISTRY
@@ -42,8 +42,7 @@
 #   docker exec -e DOCKER_HOST=unix:///run/user/1000/docker.sock NAME docker ...
 #
 # The machine needs a Docker that may start a container with full rights,
-# control groups of version 2, and the device /dev/net/tun. The program "ip"
-# must be there, and it must show the addresses of the level below.
+# control groups of version 2, and the device /dev/net/tun.
 
 set -eu
 
@@ -84,62 +83,69 @@ start() {
   machine=$1
   shift
   check_name "$machine"
-  command -v ip >/dev/null || fail "the program 'ip' is needed to learn the addresses of this computer, which the machine closes"
-  # Each address comes with the prefix of its network, so that the networks that
-  # this computer is connected to are closed as well.
-  addresses=$(ip -o addr show scope global | awk '{ print $4 }')
-  [ -n "$addresses" ] || fail "the program 'ip' shows no address of this computer, so the machine cannot close them"
+  for argument in "$@"; do
+    case $argument in
+      "" | *[[:space:]]*) fail "an argument is empty or holds a space: '$argument'" ;;
+    esac
+  done
   options=""
   inside=""
   cgroupns=private
-  for address in $addresses; do
-    inside="$inside --close $address"
-  done
   while [ $# -gt 0 ]; do
     case $1 in
-      --data | --disk | --hand | --hide | --open | --close | --range | --cache | --cgroup) ;;
-      *) fail "unknown option '$1'" ;;
-    esac
-    [ $# -ge 2 ] || fail "$1 needs a value"
-    option=$1
-    value=$2
-    shift 2
-    case $value in
-      *[[:space:]]*) fail "the value of $option holds a space: '$value'" ;;
-    esac
-    case $option in
       --data)
-        check_path "$option" "$value"
-        [ -d "$value" ] || fail "the folder '$value' does not exist"
-        options="$options -v $value:/home/rootless/.local/share/docker"
+        [ $# -ge 2 ] || fail "$1 needs a value"
+        check_path "$1" "$2"
+        [ -d "$2" ] || fail "the folder '$2' does not exist"
+        options="$options -v $2:/home/rootless/.local/share/docker"
+        shift 2
         ;;
       --disk)
-        check_path "$option" "$value"
-        [ -f "$value" ] || fail "the disk file '$value' does not exist"
-        options="$options -v $value:/machine-data.img"
+        [ $# -ge 2 ] || fail "$1 needs a value"
+        check_path "$1" "$2"
+        [ -f "$2" ] || fail "the disk file '$2' does not exist"
+        options="$options -v $2:/machine-data.img"
         inside="$inside --disk /machine-data.img"
+        shift 2
         ;;
       --hand)
-        printf '%s\n' "$value" | grep -Eq '^/[^:]*:/[^:]+(:ro)?$' ||
-          fail "--hand needs FROM:TO or FROM:TO:ro with absolute paths, not '$value'"
-        [ -e "${value%%:*}" ] || fail "'${value%%:*}' does not exist"
-        options="$options -v $value"
+        [ $# -ge 2 ] || fail "$1 needs a value"
+        printf '%s\n' "$2" | grep -Eq '^/[^:]*:/[^:]+(:ro)?$' ||
+          fail "--hand needs FROM:TO or FROM:TO:ro with absolute paths, not '$2'"
+        [ -e "${2%%:*}" ] || fail "'${2%%:*}' does not exist"
+        options="$options -v $2"
+        shift 2
         ;;
       --hide)
-        check_path "$option" "$value"
-        case $value in
-          *,*) fail "the path of --hide holds a comma: '$value'" ;;
+        [ $# -ge 2 ] || fail "$1 needs a value"
+        check_path "$1" "$2"
+        case $2 in
+          *,*) fail "the path of --hide holds a comma: '$2'" ;;
         esac
-        options="$options --mount type=tmpfs,dst=$value,tmpfs-mode=0555"
+        options="$options --mount type=tmpfs,dst=$2,tmpfs-mode=0555"
+        shift 2
         ;;
       --open | --close | --range | --cache)
-        inside="$inside $option $value"
+        [ $# -ge 2 ] || fail "$1 needs a value"
+        inside="$inside $1 $2"
+        shift 2
         ;;
       --cgroup)
-        inside="$inside $option $value"
+        [ $# -ge 2 ] || fail "$1 needs a value"
+        inside="$inside $1 $2"
         cgroupns=host
+        shift 2
         ;;
+      *) fail "unknown option '$1'" ;;
     esac
+  done
+
+  # The addresses are read in the network of the Docker and not here, because
+  # this program may run in a container with a network of its own.
+  networks=$(docker run --rm --network host -v "$top/machine/networks-of-the-computer.sh:/networks.sh:ro" --entrypoint /networks.sh "$image") ||
+    fail "the addresses of the computer cannot be read, so the machine cannot close them"
+  for network in $networks; do
+    inside="$inside --close $network"
   done
 
   # The machine is started with full rights, because the Docker inside needs

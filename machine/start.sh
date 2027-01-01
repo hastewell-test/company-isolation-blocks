@@ -92,7 +92,7 @@ while [ $# -gt 0 ]; do
     --range)
       [ $# -ge 2 ] || fail "--range needs a value"
       { printf '%s\n' "$2" | grep -Eq '^[1-9][0-9]{4,8}$' && [ "$2" -ge 65536 ]; } ||
-        fail "--range needs a whole number of at least 65536, not '$2'"
+        fail "--range needs a whole number from 65536 to 999999999, not '$2'"
       range=$2
       shift 2
       ;;
@@ -140,6 +140,9 @@ find / -xdev -type f \( -perm -4000 -o -perm -2000 \) 2>/dev/null |
 mkdir -p "$data"
 if [ -n "$disk" ]; then
   [ -f "$disk" ] || fail "the disk file '$disk' does not exist inside the machine"
+  # Real root sees every user number of the computer under its own number.
+  grep -Eq '^ *0 +0 +4294967295$' /proc/self/uid_map ||
+    fail "a disk file can be mounted only by real root of the computer, which a machine inside another machine does not have; hand its data in as a folder"
   # The /dev of a container holds only the loop devices that existed when it
   # started, and the kernel makes new ones when they are asked for. So the
   # next free one is asked for, and its device file is made where it is
@@ -157,8 +160,9 @@ if [ -n "$disk" ]; then
     fi
   done
   # The user must not reach the file itself, whoever owns it on the level
-  # below, because root mounts again at the next start what lies in it.
-  umount "$disk"
+  # below, because root mounts again at the next start what lies in it. The loop
+  # device keeps the file open, so the mount of the file is only detached.
+  umount -l "$disk"
   rm "$disk"
 fi
 chown "$user:$user" "$data"

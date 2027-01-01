@@ -10,7 +10,6 @@ This repository holds the shared building blocks that isolate a runner or Claude
 - Linux with control groups of version 2.
 - A Docker that may start a container with full rights (`--privileged`).
 - The device `/dev/net/tun`, open for every user.
-- The program `ip`, from which `start` learns the addresses of the computer.
 - The public image `docker:29.10.2-dind-rootless`, which the machine pulls by its digest.
 
 ## Start and end a machine
@@ -36,14 +35,16 @@ docker exec -e DOCKER_HOST=unix:///run/user/1000/docker.sock NAME docker ...
 | `--hand FROM:TO[:ro]` | Hands the folder `FROM` of the computer into the machine at `TO`, read-only with `:ro`. |
 | `--hide TO` | Hides the folder `TO` inside the machine behind an empty one. |
 | `--open PROTOCOL:PORT@ADDRESS` | Leaves one address and port of the computer or its network open, such as `tcp:3128@10.1.0.4`. |
-| `--close ADDRESS[/PREFIX]` | Closes one more address or network. The addresses of the computer and the networks that it is connected to are always closed. Name here what the computer does not know about itself, such as the public address of a router in front of it. With Docker Desktop, the computer is the Linux machine of Docker Desktop, so name the addresses of Windows or macOS that are not private too. |
+| `--close ADDRESS[/PREFIX]` | Closes one more address or network. At its start, a machine closes every address that the computer has at that moment and every network that it reaches on a link without a gateway, except through a VPN. Name here what the computer does not know about itself, such as the public address of a router in front of it. With Docker Desktop, the computer is the Linux machine of Docker Desktop, so name the addresses of Windows or macOS that are not private too. |
 | `--cache REGISTRY=ADDRESS` | The Docker inside gets the images of `REGISTRY` through the image cache at `ADDRESS`, such as `docker.io=http://10.1.0.4:5000`. Name the cache as an opening too. |
-| `--range COUNT` | Gives the machine `COUNT` user numbers in place of 65536, so that a machine can run inside it. `COUNT` is at least 65536. |
+| `--range COUNT` | Gives the machine `COUNT` user numbers in place of 65536, so that a machine can run inside it. `COUNT` lies between 65536 and 999999999. |
 | `--cgroup PATH` | For a machine inside another machine: its control group, below the part that the outer machine names in `/run/machine-cgroup-parent`. |
 
 A hide or a read-only folder holds only when it is given here, at the start of the machine.
 
 An opening must not lie in `100.64.0.0/10`, because the networks inside the machine use that range. The start stops with a reason when it does. So a machine inside another machine cannot open an address in the networks of the outer one. Hand it a folder with a socket file instead, as [How the blocks work](docs/how-it-works.md) describes.
+
+A running machine does not learn a new address. When the computer moves to another network or gets a new public address, end the machine and start a new one. Private addresses stay closed in any case.
 
 An opening to a proxy opens everything that the proxy forwards to, also closed addresses, and the rule cannot see that. So the proxy itself must refuse the addresses that have to stay out of reach.
 
