@@ -10,6 +10,7 @@ This repository holds the shared building blocks that isolate a runner or Claude
 - Linux with control groups of version 2.
 - A Docker that may start a container with full rights (`--privileged`).
 - The device `/dev/net/tun`, open for every user.
+- A place behind NAT, where the computer has only private addresses, or a public address that stays the same. When a public address of the computer changes, a running machine does not close the new one. End the machine then and start a new one.
 - The public image `docker:29.10.2-dind-rootless`, which the machine pulls by its digest.
 
 ## Start and end a machine
