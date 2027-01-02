@@ -251,6 +251,7 @@ start_inner_machine() { # $1 = outer machine
 @test "a container of a machine inside a machine is the same in the next one, and its data is deleted with the folder that holds it" {
   # Every file with its kind, rights, owner, size, time, links and checksum,
   # without the places that Docker mounts anew at each start.
+  # shellcheck disable=SC2016 # the variable belongs to the shell of the container
   local folder="$BATS_TEST_TMPDIR" list='
     cd / && mounted="( -path ./proc -o -path ./sys -o -path ./dev -o -path ./etc/resolv.conf -o -path ./etc/hosts -o -path ./etc/hostname ) -prune"
     set -f
