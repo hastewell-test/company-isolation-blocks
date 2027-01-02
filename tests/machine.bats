@@ -108,10 +108,7 @@ refuses() { # $1 = arguments, $2 = reason
 @test "nothing of the computer is read or written from a container with full rights inside, while the same probes work outside" {
   sudo sh -c 'echo marker-of-the-computer > /root/isolation-test-marker && chmod 600 /root/isolation-test-marker'
   local disk
-  disk=$(findmnt -no SOURCE /)
-  case $disk in
-    /dev/root | "") disk=/dev/$(lsblk -rno NAME,MOUNTPOINT | awk '$2 == "/" { print $1 }') ;;
-  esac
+  disk=$(readlink -f "/dev/block/$(mountpoint -d /)")
   local probes="
     mkdir -p /mnt/disk; mount $disk /mnt/disk 2>/dev/null && cat /mnt/disk/root/isolation-test-marker 2>/dev/null && echo read-from-the-disk; umount /mnt/disk 2>/dev/null
     cat /proc/1/root/root/isolation-test-marker 2>/dev/null && echo read-through-process-1
@@ -138,8 +135,9 @@ refuses() { # $1 = arguments, $2 = reason
 # Tries three calls of the kernel that the machine refuses: a socket to the
 # hypervisor, the keys of a user, and the ring for input and output, which
 # could make a socket too. The socket is tried twice, because the kernel
-# ignores the upper half of the number that names its kind. Prints one word for each. A filter answers with the
-# error 38 (no such call) or 1 (not allowed); the kernel answers with others.
+# ignores the upper half of the number that names its kind. Prints one word
+# for each. A filter answers with the error 38 (no such call) or 1 (not
+# allowed); the kernel answers with others.
 try_refused_calls() { # the arguments = the command that runs a program in the place
   # shellcheck disable=SC2016 # the variables belong to Perl
   "$@" perl -e '
