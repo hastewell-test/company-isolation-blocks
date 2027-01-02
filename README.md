@@ -39,10 +39,10 @@ docker exec -e DOCKER_HOST=unix:///run/user/1000/docker.sock NAME docker ...
 | `--range COUNT` | Gives the machine `COUNT` user numbers in place of 65536, so that a machine can run inside it. `COUNT` lies between 65536 and 999999999. |
 | `--cgroup PATH` | For a machine inside another machine: its control group, below the part that the outer machine names in `/run/machine-cgroup-parent`. |
 
-The files in the folder of `--data` belong to other user numbers, so an ordinary user cannot delete them. Root can, and so can a container of the Docker that started the machine:
+The files in the folder of `--data` belong to user 1000 and to other user numbers. So a delete as an ordinary user can remove a part of them and leave a broken rest. Delete the folder as root, or through a container of the Docker that started the machine, here for the folder `/path/to/data`:
 
 ```sh
-docker run --rm -v PARENT:/parent busybox rm -rf /parent/FOLDER
+docker run --rm -v /path/to:/parent busybox rm -rf /parent/data
 ```
 
 A hide or a read-only folder holds only when it is given here, at the start of the machine.

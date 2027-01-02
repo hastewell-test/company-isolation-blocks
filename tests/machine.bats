@@ -272,8 +272,6 @@ start_inner_machine() { # $1 = outer machine
   [ "$(grep -c /home/claude/hard "$folder/before")" = 2 ]
   diff "$folder/before" "$folder/after"
   inside "$PREFIX-chain" rm -f inner >/dev/null
-  run inside "$PREFIX-chain" run --rm --user 1001 -v work:/work "$BUSYBOX" rm -rf /work/chain
-  [ "$status" -ne 0 ]
   run inside "$PREFIX-chain" run --rm -v work:/work "$BUSYBOX" sh -c 'rm -rf /work/chain && ls /work'
   "$MACHINE" end "$PREFIX-chain"
   [ "$status" -eq 0 ]
