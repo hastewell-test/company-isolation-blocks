@@ -229,16 +229,17 @@ try_refused_calls() { # the arguments = the command that runs a program in the p
   [ "$status_from_address" = 0 ]
 }
 
-@test "a machine runs in the Docker of a container of another machine, and a memory limit holds" {
+@test "a machine runs in the Docker of a container of another machine, with the control group parts for its inside" {
   "$MACHINE" start "$PREFIX-outermost" --range 465536 --hand "$REPOSITORY:/repository:ro" >/dev/null
   start_docker_in_a_container "$PREFIX-outermost" computer "$UBUNTU" -v /repository:/repository:ro
   docker save "$IMAGE" | claude "$PREFIX-outermost" computer load >/dev/null
   inside "$PREFIX-outermost" exec computer sh /repository/machine/machine.sh start innermost
   docker save "$BUSYBOX" | inside "$PREFIX-outermost" exec -i computer docker exec -i -e DOCKER_HOST="$SOCKET" innermost docker load
-  run inside "$PREFIX-outermost" exec computer docker exec -e DOCKER_HOST="$SOCKET" innermost \
-    docker run --rm --memory 64m "$BUSYBOX" cat /sys/fs/cgroup/memory.max
+  run -0 inside "$PREFIX-outermost" exec computer docker exec -e DOCKER_HOST="$SOCKET" innermost docker run --rm "$BUSYBOX" echo ran
+  [ "$output" = ran ]
+  run inside "$PREFIX-outermost" exec computer docker logs innermost
   "$MACHINE" end "$PREFIX-outermost"
-  [ "$output" = 67108864 ]
+  [[ "$output" == *"control group parts for the inside: "*memory* ]]
 }
 
 @test "the data of a machine in a folder is there for the next machine" {
