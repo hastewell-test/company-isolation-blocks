@@ -249,10 +249,13 @@ start_inner_machine() { # $1 = outer machine
 }
 
 @test "a container of a machine inside a machine is the same in the next one, and its data is deleted with the folder that holds it" {
-  # Every file with its kind, rights, owner, size, time, links and checksum.
-  local before after list='
-    cd / && find . -xdev ! -path "./etc/resolv.conf" ! -path "./etc/hosts" ! -path "./etc/hostname" -printf "%y %m %U:%G %s %T@ %n %p %l\n" | sort -k7
-    find . -xdev -type f ! -path "./etc/resolv.conf" ! -path "./etc/hosts" ! -path "./etc/hostname" -exec sha256sum {} + | sort -k2'
+  # Every file with its kind, rights, owner, size, time, links and checksum,
+  # without the places that Docker mounts anew at each start.
+  local folder="$BATS_TEST_TMPDIR" list='
+    cd / && mounted="( -path ./proc -o -path ./sys -o -path ./dev -o -path ./etc/resolv.conf -o -path ./etc/hosts -o -path ./etc/hostname ) -prune"
+    set -f
+    find . -xdev $mounted -o -printf "%y %m %U:%G %s %T@ %n %p %l\n" | sort -k7
+    find . -xdev $mounted -o -type f -exec sha256sum {} + | sort -k2'
   "$MACHINE" start "$PREFIX-chain" --range 465536 --hand "$REPOSITORY:/repository:ro" >/dev/null
   copy_images "$PREFIX-chain" "$BUSYBOX"
   inside "$PREFIX-chain" run --rm -v work:/work "$BUSYBOX" sh -c 'mkdir -p /work/chain/data && chown -R 1001:1001 /work/chain'
@@ -262,13 +265,13 @@ start_inner_machine() { # $1 = outer machine
   inside "$PREFIX-chain/inner" exec dev sh -c '
     useradd -m claude && echo note >/home/claude/note && chown claude:claude /home/claude/note && chmod 640 /home/claude/note
     ln /home/claude/note /home/claude/hard; ln -s note /home/claude/soft; cp /bin/cat /usr/local/bin/cat; chmod 4755 /usr/local/bin/cat; rm /etc/legal'
-  before=$(inside "$PREFIX-chain/inner" exec dev sh -c "$list")
+  inside "$PREFIX-chain/inner" exec dev sh -c "$list" >"$folder/before"
   inside "$PREFIX-chain" rm -f inner >/dev/null
   start_inner_machine "$PREFIX-chain" >/dev/null
   inside "$PREFIX-chain/inner" start dev >/dev/null
-  after=$(inside "$PREFIX-chain/inner" exec dev sh -c "$list")
-  [[ "$before" == *"/home/claude/hard"* ]]
-  [ "$before" = "$after" ]
+  inside "$PREFIX-chain/inner" exec dev sh -c "$list" >"$folder/after"
+  [ "$(grep -c /home/claude/hard "$folder/before")" = 2 ]
+  diff "$folder/before" "$folder/after"
   inside "$PREFIX-chain" rm -f inner >/dev/null
   run inside "$PREFIX-chain" run --rm --user 1001 -v work:/work "$BUSYBOX" rm -rf /work/chain
   [ "$status" -ne 0 ]
