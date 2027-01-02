@@ -63,9 +63,19 @@ Inside the machine, `slirp4netns` and the Docker of the machine have networks of
 
 A program on the computer that listens on a socket file can be reached from inside without any opening: the folder that holds the socket is handed into the machine with `--hand` and from there into the container that needs it.
 
+## A Docker inside a container
+
+`machine/docker-for-a-container/start.sh` starts a Docker in a container of the machine. It brings everything from the image of the machine, so it works in any container with a shell and is always the same version.
+
+- **The programs.** They are handed in read-only. The Docker looks for other programs only among them, because a program of the container with the same name could be another version or need another library. The firewall programs need the system library of the image, so a small program starts them with it. `git` and `ps` are the exception: the ones of the container are used, because Docker calls them only for a build from a git address and for `docker top`.
+- **The control groups.** The container sees only its own part (`--cgroupns=private`). A part can hand its limits on only while it holds no process itself. So the start program moves all processes into a part `init` first, as Docker's own start script for a Docker in a container does. With the view of the machine in place of its own, a Docker that the container itself brings could not start, because it would look for a place where it has no rights.
+- **The certificates.** Those of the image count beside those of the container. So the Docker reaches a registry also from a container without any, and a certificate that the container adds counts too.
+
+A machine can run in such a Docker as on a computer, because that Docker gives each container a control group of its own.
+
 ## A machine inside a machine
 
-A Docker without root rights puts its containers into its own control group, where its own programs run. So a machine that runs in the Docker of another machine cannot hand down control groups from its own place. It is started with the control groups of the outer machine in view (`--cgroup`, which also makes `machine.sh` start it with `--cgroupns=host`) and takes a folder below the part that the outer machine hands to its inside.
+A machine can also be started directly by the Docker of another machine. This Docker has no root rights and puts its containers into its own control group, where its own programs run. So a machine that runs in it cannot hand down control groups from its own place. It is started with the control groups of the outer machine in view (`--cgroup`, which also makes `machine.sh` start it with `--cgroupns=host`) and takes a folder below the part that the outer machine hands to its inside.
 
 Its data can lie in a folder of the outer machine, given with `--data`. The folder must lie in the storage of the outer machine, such as in a volume of its Docker, and not in the own file system of a container, because Docker cannot put its layers there.
 

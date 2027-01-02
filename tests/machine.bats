@@ -3,6 +3,7 @@
 # the folders and the data that it is given, a Docker inside one of its
 # containers, a machine inside a machine, and an image cache.
 
+bats_require_minimum_version 1.5.0
 load helpers
 
 setup_file() {
@@ -202,6 +203,44 @@ try_refused_calls() { # the arguments = the command that runs a program in the p
   [ "$output" = 67108864 ]
 }
 
+@test "a Docker starts in a container that holds only a shell, and it does what a Docker on a computer does" {
+  "$MACHINE" start "$PREFIX-bare" >/dev/null
+  start_docker_in_a_container "$PREFIX-bare" bare "$BUSYBOX"
+  # Nothing but the path of the container finds the program, its plugins and the certificates.
+  run -0 inside "$PREFIX-bare" exec bare docker buildx version
+  run -0 inside "$PREFIX-bare" exec bare docker compose version
+  run -0 inside "$PREFIX-bare" exec bare docker pull -q "${PINNED%%$'\n'*}"
+  # A container hands a mount to others only when the mounts are shared.
+  run -0 inside "$PREFIX-bare" exec bare docker run --rm -v /home:/home:shared "$BUSYBOX" true
+  inside "$PREFIX-bare" exec bare docker run -d --name long "$BUSYBOX" sleep 1000 >/dev/null
+  run -0 inside "$PREFIX-bare" exec bare docker top long
+  "$MACHINE" end "$PREFIX-bare"
+  [[ "$output" == *"sleep 1000"* ]]
+}
+
+@test "the Docker in a container builds from the address of a git repository" {
+  "$MACHINE" start "$PREFIX-address" >/dev/null
+  start_docker_in_a_container "$PREFIX-address" with-git "$GIT"
+  run inside "$PREFIX-address" exec with-git docker build --tag built \
+    "https://github.com/docker-library/hello-world.git#522bcd2faf422c60b9d20e64d7cd6d56600aec97:amd64"
+  local from_address=$output status_from_address=$status
+  "$MACHINE" end "$PREFIX-address"
+  echo "$from_address"
+  [ "$status_from_address" = 0 ]
+}
+
+@test "a machine runs in the Docker of a container of another machine, and a memory limit holds" {
+  "$MACHINE" start "$PREFIX-outermost" --range 465536 --hand "$REPOSITORY:/repository:ro" >/dev/null
+  start_docker_in_a_container "$PREFIX-outermost" computer "$UBUNTU" -v /repository:/repository:ro
+  docker save "$IMAGE" | claude "$PREFIX-outermost" computer load >/dev/null
+  inside "$PREFIX-outermost" exec computer sh /repository/machine/machine.sh start innermost
+  docker save "$BUSYBOX" | inside "$PREFIX-outermost" exec -i computer docker exec -i -e DOCKER_HOST="$SOCKET" innermost docker load
+  run inside "$PREFIX-outermost" exec computer docker exec -e DOCKER_HOST="$SOCKET" innermost \
+    docker run --rm --memory 64m "$BUSYBOX" cat /sys/fs/cgroup/memory.max
+  "$MACHINE" end "$PREFIX-outermost"
+  [ "$output" = 67108864 ]
+}
+
 @test "the data of a machine in a folder is there for the next machine" {
   local data="$BATS_TEST_TMPDIR/data"
   mkdir -p "$data"
@@ -335,7 +374,7 @@ start_inner_machine() { # $1 = outer machine
 @test "the image: its firewall programs run in any dev container through the helper" {
   "$MACHINE" start "$PREFIX-helper" >/dev/null
   start_claude_docker "$PREFIX-helper" "$PREFIX-helper-dev"
-  run inside "$PREFIX-helper" exec "$PREFIX-helper-dev" /opt/machine/shim/iptables -V
+  run inside "$PREFIX-helper" exec "$PREFIX-helper-dev" /opt/machine/docker-for-a-container/iptables -V
   "$MACHINE" end "$PREFIX-helper"
   [ "$output" = "iptables v1.8.13 (nf_tables)" ]
 }

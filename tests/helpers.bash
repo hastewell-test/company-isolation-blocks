@@ -12,10 +12,12 @@ BUSYBOX=busybox:1.37
 CURL=curlimages/curl:8.17.0
 REGISTRY=registry:3
 UBUNTU=ubuntu:24.04
+GIT=alpine/git:v2.49.1
 PINNED="$BUSYBOX@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
 $CURL@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
 $REGISTRY@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586
-$UBUNTU@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09"
+$UBUNTU@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+$GIT@sha256:c0280cf9572316299b08544065d3bf35db65043d5e3963982ec50647d2746e26"
 # Every container and network of the tests carries this prefix.
 PREFIX=isolation-test
 
@@ -59,33 +61,37 @@ copy_images() { # $1 = machine, the rest = images
   docker save "$@" | inside "$machine" load >/dev/null
 }
 
-# Starts a dev container in a machine with Claude's own Docker inside, in the
-# way that the README describes for a Docker inside a container of the machine.
-start_claude_docker() { # $1 = machine, $2 = name of the dev container, the rest = more options of docker run
-  local machine=$1 dev=$2 parent
-  shift 2
-  parent=$(in_machine "$machine" cat /run/machine-cgroup-parent)
-  copy_images "$machine" "$UBUNTU"
-  inside "$machine" run -d --name "$dev" --privileged --cgroupns=host \
-    --mount type=volume,src="$dev-data",dst=/var/lib/docker --tmpfs /run/machine:exec \
-    -v /usr/local/bin:/opt/machine/bin:ro -v /lib:/opt/machine/lib:ro -v /usr/lib:/opt/machine/usr/lib:ro \
-    -v /usr/sbin:/opt/machine/usr/sbin:ro -v /opt/company-isolation/docker-for-a-container:/opt/machine/shim:ro \
-    -v /etc/ssl/certs:/etc/ssl/certs:ro "$@" "$UBUNTU" sleep infinity >/dev/null
-  inside "$machine" exec -d "$dev" /bin/sh -c "export PATH=/opt/machine/bin:/opt/machine/shim; exec dockerd --pidfile /run/machine/docker.pid --exec-root /run/machine/docker --cgroup-parent=$parent --bip 100.96.1.1/24 --default-address-pool base=100.96.16.0/20,size=24 >/run/machine/dockerd.log 2>&1"
+# Starts a container in a machine with a Docker of its own, in the way that the
+# README describes. It holds the images of the tests.
+start_docker_in_a_container() { # $1 = machine, $2 = name of the container, $3 = its image, the rest = more options of docker run
+  local machine=$1 container=$2 image=$3
+  shift 3
+  copy_images "$machine" "$image"
+  inside "$machine" run -d --name "$container" --privileged --cgroupns=private \
+    --mount type=volume,src="$container-data",dst=/var/lib/docker --tmpfs /run/machine:exec \
+    -v /usr:/opt/machine/usr:ro -v /lib:/opt/machine/lib:ro -v /etc/ssl/certs:/opt/machine/certs:ro \
+    -v /opt/company-isolation/docker-for-a-container:/opt/machine/docker-for-a-container:ro \
+    --entrypoint /bin/sh "$@" "$image" -c 'while :; do sleep 1; done' >/dev/null
+  inside "$machine" exec -d "$container" /bin/sh -c 'exec /opt/machine/docker-for-a-container/start.sh >/run/machine/docker.log 2>&1'
   local tries=0
-  until inside "$machine" exec "$dev" /opt/machine/bin/docker info >/dev/null 2>&1; do
+  until claude "$machine" "$container" info >/dev/null 2>&1; do
     tries=$((tries + 1))
     [ "$tries" -le 60 ] || return 1
     sleep 0.5
   done
-  docker save "$BUSYBOX" "$CURL" | inside "$machine" exec -i "$dev" /opt/machine/bin/docker load >/dev/null
+  docker save "$BUSYBOX" "$CURL" | claude "$machine" "$container" load >/dev/null
+}
+
+# Starts a dev container in a machine with Claude's own Docker inside.
+start_claude_docker() { # $1 = machine, $2 = name of the dev container, the rest = more options of docker run
+  start_docker_in_a_container "$1" "$2" "$UBUNTU" "${@:3}"
 }
 
 # Runs the docker command of Claude's own Docker in a dev container of a machine.
 claude() { # $1 = machine, $2 = dev container, the rest = arguments of docker
   local machine=$1 dev=$2
   shift 2
-  inside "$machine" exec -i "$dev" /opt/machine/bin/docker "$@"
+  inside "$machine" exec -i "$dev" /opt/machine/usr/local/bin/docker "$@"
 }
 
 # Prints OPEN or CLOSED for a TCP connection to an address and port.

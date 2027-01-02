@@ -60,26 +60,28 @@ A few calls to the kernel are refused for everything inside, because they lead p
 
 ## A Docker inside a container of the machine
 
-A container of the machine can run a Docker of its own, such as a dev container for Claude. It needs only a shell at `/bin/sh`. Start it in the Docker of the machine with full rights, the control groups of the machine, and the programs of the machine image, read-only:
+A container of the machine can run a Docker of its own, such as a dev container for Claude or the container of a runner. The container needs only a shell at `/bin/sh`, because the programs of Docker come from the image of the machine. Start the container in the Docker of the machine like this:
 
 ```sh
-docker run -d --privileged --cgroupns=host \
+docker run -d --privileged --cgroupns=private \
   --mount type=volume,src=NAME-data,dst=/var/lib/docker --tmpfs /run/machine:exec \
-  -v /usr/local/bin:/opt/machine/bin:ro -v /lib:/opt/machine/lib:ro \
-  -v /usr/lib:/opt/machine/usr/lib:ro -v /usr/sbin:/opt/machine/usr/sbin:ro \
-  -v /opt/company-isolation/docker-for-a-container:/opt/machine/shim:ro \
+  -v /usr:/opt/machine/usr:ro -v /lib:/opt/machine/lib:ro -v /etc/ssl/certs:/opt/machine/certs:ro \
+  -v /opt/company-isolation/docker-for-a-container:/opt/machine/docker-for-a-container:ro \
   IMAGE sleep infinity
 ```
 
-Then start its Docker inside it, as its root:
+Then start its Docker as root of the container. The program stays in front of it, so start it in the background:
 
 ```sh
-PATH=/opt/machine/bin:/opt/machine/shim dockerd \
-  --pidfile /run/machine/docker.pid --exec-root /run/machine/docker \
-  --cgroup-parent=PARENT --bip 100.96.1.1/24 --default-address-pool base=100.96.16.0/20,size=24
+docker exec -d CONTAINER /opt/machine/docker-for-a-container/start.sh
 ```
 
-`PARENT` is the content of `/run/machine-cgroup-parent` in the machine. The networks of this Docker must lie in `100.64.0.0/10` too, outside the ranges of the machine itself (`100.64.0.0/16`), so that they hide no opening.
+The Docker listens at `/var/run/docker.sock`. Options of `dockerd` can follow the program. For example, `--group GROUP` lets an ordinary user of the container use the Docker, and `--data-root FOLDER` is needed when the volume lies at another place.
+
+- When the container has no program `docker`, it gets the one of the image of the machine, with the plugins `buildx` and `compose`.
+- A build from the address of a git repository works when the container has `git`.
+- The networks of this Docker lie in `100.96.0.0/16`.
+- A machine can run in this Docker too. Start the outer machine with `--range 465536`, and the inner one without `--cgroup`.
 
 ## The network rule on its own
 
