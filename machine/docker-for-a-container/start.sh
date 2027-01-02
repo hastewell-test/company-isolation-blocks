@@ -29,13 +29,16 @@ groups=/sys/fs/cgroup
 mkdir -p "$groups/init"
 # shellcheck disable=SC2013 # the file holds one line of words
 controllers=$(for controller in $(cat "$groups/cgroup.controllers"); do printf '+%s ' "$controller"; done)
-tries=0
+seconds_since_the_boot() {
+  read -r uptime _ </proc/uptime
+  echo "${uptime%%.*}"
+}
+last_second=$(($(seconds_since_the_boot) + 30))
 # All are handed down in one step, after the processes have moved. A process can
 # join in between, such as one of docker exec, and then the step fails as a whole.
 until while read -r process; do echo "$process" 2>/dev/null >"$groups/init/cgroup.procs" || :; done <"$groups/cgroup.procs" &&
   echo "$controllers" 2>/dev/null >"$groups/cgroup.subtree_control"; do
-  tries=$((tries + 1))
-  [ "$tries" -le 50 ] || {
+  [ "$(seconds_since_the_boot)" -le "$last_second" ] || {
     say "the control groups '$controllers' cannot be handed down"
     exit 1
   }
