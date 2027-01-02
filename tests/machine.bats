@@ -203,7 +203,7 @@ try_refused_calls() { # the arguments = the command that runs a program in the p
   [ "$output" = 67108864 ]
 }
 
-@test "a Docker starts in a container that holds only a shell, and it does what a Docker on a computer does" {
+@test "a Docker starts in a container without programs for it, and it does what a Docker on a computer does" {
   "$MACHINE" start "$PREFIX-bare" >/dev/null
   start_docker_in_a_container "$PREFIX-bare" bare "$BUSYBOX"
   # Nothing but the path of the container finds the program, its plugins and the certificates.

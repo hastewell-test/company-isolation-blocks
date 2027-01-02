@@ -65,7 +65,7 @@ A program on the computer that listens on a socket file can be reached from insi
 
 ## A Docker inside a container
 
-`machine/docker-for-a-container/start.sh` starts a Docker in a container of the machine. It brings everything from the image of the machine, so it works in any container with a shell and is always the same version.
+`machine/docker-for-a-container/start.sh` starts a Docker in a container of the machine. It brings everything from the image of the machine, so it works in any container with a shell and the basic commands, and is always the same version.
 
 - **The programs.** They are handed in read-only. The Docker looks for other programs only among them, because a program of the container with the same name could be another version or need another library. The firewall programs need the system library of the image, so a small program starts them with it. `git` and `ps` are the exception: the ones of the container are used, because Docker calls them only for a build from a git address and for `docker top`.
 - **The control groups.** The container sees only its own part (`--cgroupns=private`). A part can hand its limits on only while it holds no process itself. So the start program moves all processes into a part `init` first, as Docker's own start script for a Docker in a container does. With the view of the machine in place of its own, a Docker that the container itself brings could not start, because it would look for a place where it has no rights.

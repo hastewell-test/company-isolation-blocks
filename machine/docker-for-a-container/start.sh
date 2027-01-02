@@ -2,7 +2,7 @@
 # Starts a Docker inside a container of the machine and stays in front of it.
 #
 # It runs as root of that container, in any container that has a shell at
-# /bin/sh. The README says how the container is started. The Docker is the one
+# /bin/sh and the basic commands. The README says how the container is started. The Docker is the one
 # of the machine image, so it does not depend on what the container holds.
 #
 # Usage:
@@ -63,7 +63,7 @@ done
 # 4. The program "docker" for the people and programs in the container.
 if ! command -v docker >/dev/null; then
   mkdir -p /usr/local/bin /usr/local/libexec/docker
-  ln -s "$image/usr/local/bin/docker" /usr/local/bin/docker
+  ln -sfn "$image/usr/local/bin/docker" /usr/local/bin/docker
   ln -sfn "$image/usr/local/libexec/docker/cli-plugins" /usr/local/libexec/docker/cli-plugins
 fi
 

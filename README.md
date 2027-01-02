@@ -60,7 +60,7 @@ A few calls to the kernel are refused for everything inside, because they lead p
 
 ## A Docker inside a container of the machine
 
-A container of the machine can run a Docker of its own, such as a dev container for Claude or the container of a runner. The container needs only a shell at `/bin/sh`, because the programs of Docker come from the image of the machine. Start the container in the Docker of the machine like this:
+A container of the machine can run a Docker of its own, such as a dev container for Claude or the container of a runner. The container needs only a shell at `/bin/sh` and the basic commands that nearly every image has, such as `mkdir`, `ln` and `mount`. The programs of Docker come from the image of the machine. Start the container in the Docker of the machine like this:
 
 ```sh
 docker run -d --privileged --cgroupns=private \
