@@ -1,0 +1,15 @@
+name: company-isolation-blocks
+description: Puts the programs of the blocks into a folder of the job, at the commit that the workflow names.
+inputs:
+  folder:
+    description: The folder that gets the programs. It is made when it does not exist.
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        FOLDER: ${{ inputs.folder }}
+      run: |
+        mkdir -p "$FOLDER"
+        cp -R "$GITHUB_ACTION_PATH/machine" "$GITHUB_ACTION_PATH/network-rule" "$FOLDER"

@@ -58,6 +58,18 @@ An opening to a proxy opens everything that the proxy forwards to, also closed a
 
 A few calls to the kernel are refused for everything inside, because they lead past the wall: sockets to a hypervisor, the keys that the kernel keeps for a user, and `io_uring`. So most 32-bit programs for Intel processors have no network inside, because they open their connections with the call `socketcall`, which is refused too. [How the blocks work](docs/how-it-works.md) explains why.
 
+## Use the blocks in a workflow
+
+A workflow of GitHub Actions gets the programs of the blocks from this repository at a fixed commit:
+
+```yaml
+- uses: OWNER/company-isolation-blocks@COMMIT
+  with:
+    folder: ${{ runner.temp }}/isolation
+```
+
+`COMMIT` is the full commit. The folder then holds `machine/` and `network-rule/`. While this repository is private, the workflow needs no key when its own repository is private and belongs to the same organization, and when this repository allows it: **Settings**, **Actions**, **General**, **Access**, "Accessible from repositories in the organization".
+
 ## A Docker inside a container of the machine
 
 A container of the machine can run a Docker of its own, such as a dev container for Claude or the container of a runner. The container needs only a shell at `/bin/sh` and the basic commands that nearly every image has, such as `mkdir`, `ln` and `mount`. The programs of Docker come from the image of the machine. Start the container in the Docker of the machine like this:

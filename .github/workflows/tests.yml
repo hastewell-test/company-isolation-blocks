@@ -23,6 +23,23 @@ jobs:
         run: docker run --rm -v "$PWD:/mnt:ro" "$SHELLCHECK_IMAGE" --shell=sh machine/machine.sh machine/start.sh machine/networks-of-the-computer.sh machine/docker-for-a-container/xtables machine/docker-for-a-container/start.sh network-rule/rule.sh
       - name: check the tests as Bash
         run: docker run --rm -v "$PWD:/mnt:ro" "$SHELLCHECK_IMAGE" --shell=bash tests/helpers.bash tests/machine.bats tests/network-rule.bats
+  action:
+    name: action
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./
+        with:
+          folder: ${{ runner.temp }}/blocks
+      - name: check that a workflow gets the programs, and that a machine starts from them
+        run: |
+          diff -r machine "$RUNNER_TEMP/blocks/machine"
+          diff -r network-rule "$RUNNER_TEMP/blocks/network-rule"
+          "$RUNNER_TEMP/blocks/machine/machine.sh" start from-the-action
+          "$RUNNER_TEMP/blocks/machine/machine.sh" end from-the-action
   tests:
     name: tests ${{ matrix.runner }}
     strategy:
