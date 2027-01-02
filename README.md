@@ -3,7 +3,7 @@
 This repository holds the shared building blocks that isolate a runner or Claude from the computer it runs on. There are two blocks:
 
 - **The machine** (`machine/`): one container on the Docker of a computer that holds a Docker without root rights. What runs inside it cannot reach the computer, also as root and also in a container with full rights.
-- **The network rule** (`network-rule/`): it closes the network around a machine. The internet stays open, and the caller names the few addresses of the computer and its network that stay open as well.
+- **The network rule** (`network-rule/`): it closes the network around a machine. The internet stays open, and the caller names the few addresses of the computer and its network that stay open as well. One thing of the local network is open without being named: questions about names on port 53 of the name server that the computer uses, which is often the router.
 
 ## What the computer needs
 
