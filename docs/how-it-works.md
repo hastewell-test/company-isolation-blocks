@@ -29,7 +29,7 @@ Docker refuses the keys, `io_uring` and the sockets to the hypervisor in every o
 1. It puts the network rule in force. If that fails, the machine does not start.
 2. It moves `rootlesskit` to `/usr/bin/rootlesskit`. Ubuntu 24.04 and newer let an ordinary user make a user namespace only through a program at that path, with a rule that Ubuntu ships. The public image has the program at another path.
 3. It takes the setuid and setgid bits from every program of the image, so that no program gives root rights back after the drop. `newuidmap` and `newgidmap`, which write the maps of a user namespace, keep their rights, because the image gives them as file capabilities.
-4. It prepares the data folder, and with `--disk` it mounts the file system of the disk file over it. Programs with the setuid bit and device files in that file system count for nothing, only root of the machine container may open the device of the disk file, and the file itself is taken out of the container. So the inside reaches the file only through the mounted file system, also when the file belongs to user 1000 of the computer.
+4. It prepares the data folder. Only the top of the folder is handed to the user; what lies in it stays as it is.
 5. With `--range` it gives the user another count of user numbers in place of the 65536 of the image, so that a machine can run inside it.
 6. It hands a part of the control group of the machine to the user: `inside/wall` for its own Docker and `inside/claude` for a Docker inside one of its containers. The path of the second is written to `/run/machine-cgroup-parent`.
 7. It writes the settings of the Docker of the user: the ranges of its networks, and the settings files of the image caches.
@@ -67,8 +67,8 @@ A program on the computer that listens on a socket file can be reached from insi
 
 A Docker without root rights puts its containers into its own control group, where its own programs run. So a machine that runs in the Docker of another machine cannot hand down control groups from its own place. It is started with the control groups of the outer machine in view (`--cgroup`, which also makes `machine.sh` start it with `--cgroupns=host`) and takes a folder below the part that the outer machine hands to its inside.
 
-A machine inside a machine cannot mount a disk file, because Linux allows that only to real root. So the computer mounts the file with the options `nosuid` and `nodev`, gives the top of its file system to user 1000, and hands the folder into the outer machine with `--hand`. The inner machine takes that folder with `--data`.
+Its data can lie in a folder of the outer machine, given with `--data`. The folder must lie in the storage of the outer machine, such as in a volume of its Docker, and not in the own file system of a container, because Docker cannot put its layers there.
 
 ## The end
 
-`machine.sh end` removes the machine container. Everything inside ends with it, because it all runs in its namespaces. When containers inside write much to a disk file, the end waits until their data has reached the file, which can take several seconds.
+`machine.sh end` removes the machine container. Everything inside ends with it, because it all runs in its namespaces.

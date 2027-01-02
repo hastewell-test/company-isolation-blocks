@@ -13,7 +13,6 @@ setup_file() {
 
 teardown_file() {
   remove_test_leftovers
-  sudo umount "$BATS_FILE_TMPDIR/mounted" 2>/dev/null || :
   sudo rm -f /root/isolation-test-marker
 }
 
@@ -31,7 +30,6 @@ refuses() { # $1 = arguments, $2 = reason
   for pair in \
     "--data relative/path|machine: --data needs an absolute path, not 'relative/path'" \
     "--data /missing|machine: the folder '/missing' does not exist" \
-    "--disk /missing.img|machine: the disk file '/missing.img' does not exist" \
     "--hand /etc|machine: --hand needs FROM:TO or FROM:TO:ro with absolute paths, not '/etc'" \
     "--hand /etc:/etc:rw,z|machine: --hand needs FROM:TO or FROM:TO:ro with absolute paths, not '/etc:/etc:rw,z'" \
     "--hand /missing:/work|machine: '/missing' does not exist" \
@@ -221,109 +219,23 @@ try_refused_calls() { # the arguments = the command that runs a program in the p
   [ "$output" = row-1 ]
 }
 
-@test "machines with a disk file each start at the same time, keep their data, and end" {
-  local number disks="$BATS_TEST_TMPDIR/disks" loops
-  loops=$(losetup -a | wc -l)
-  mkdir -p "$disks"
-  for number in 1 2 3 4; do
-    truncate -s 1G "$disks/$number.img"
-    mkfs.ext4 -q -F "$disks/$number.img"
-  done
-  for number in 1 2 3 4; do
-    "$MACHINE" start "$PREFIX-disk-$number" --disk "$disks/$number.img" >/dev/null &
-  done
-  wait
-  for number in 1 2 3 4; do
-    copy_images "$PREFIX-disk-$number" "$BUSYBOX"
-    inside "$PREFIX-disk-$number" run --rm -v kept:/kept "$BUSYBOX" sh -c "echo disk-$number > /kept/table"
-    "$MACHINE" end "$PREFIX-disk-$number"
-  done
-  for number in 1 2 3 4; do
-    "$MACHINE" start "$PREFIX-disk-$number" --disk "$disks/$number.img" >/dev/null
-    run inside "$PREFIX-disk-$number" run --rm -v kept:/kept "$BUSYBOX" cat /kept/table
-    "$MACHINE" end "$PREFIX-disk-$number"
-    [ "$output" = "disk-$number" ]
-  done
-  [ "$(losetup -a | wc -l)" = "$loops" ]
+# Starts a machine named "inner" inside the machine OUTER, with its data in
+# the folder "chain/data" of the volume "work" of the outer machine.
+start_inner_machine() { # $1 = outer machine
+  local parent work
+  parent=$(docker exec "$1" cat /run/machine-cgroup-parent)
+  work=$(inside "$1" volume inspect work -f '{{.Mountpoint}}')
+  docker exec -e DOCKER_HOST="$SOCKET" "$1" sh /repository/machine/machine.sh start inner --cgroup "$parent/inner" --data "$work/chain/data"
 }
 
-@test "the user inside may open no disk device, also when the computer has no free one at the start" {
-  local number device disks="$BATS_TEST_TMPDIR/disks" taken=()
-  mkdir -p "$disks"
-  truncate -s 1M "$disks/taken.img"
-  for number in 1 2; do
-    truncate -s 256M "$disks/$number.img"
-    mkfs.ext4 -q -F "$disks/$number.img"
-  done
-  for device in /dev/loop[0-9]*; do
-    sudo losetup "$device" "$disks/taken.img" 2>/dev/null && taken+=("$device")
-  done
-  for number in 1 2; do
-    "$MACHINE" start "$PREFIX-device-$number" --disk "$disks/$number.img" >/dev/null &
-  done
-  wait
-  for device in "${taken[@]}"; do sudo losetup -d "$device"; done
-  local ready open
-  ready=$("$MACHINE" list | grep -c "$PREFIX-device-.*Up")
-  open=$(for number in 1 2; do docker exec "$PREFIX-device-$number" find /dev -name 'loop[0-9]*' -perm /0007; done)
-  for number in 1 2; do "$MACHINE" end "$PREFIX-device-$number"; done
-  [ "$ready" = 2 ]
-  [ -z "$open" ]
-}
-
-@test "a disk file is out of reach inside, also when it belongs to the user inside, and its file system gives no root rights" {
-  local options disk="$BATS_TEST_TMPDIR/disk.img"
-  truncate -s 1G "$disk"
-  mkfs.ext4 -q -F "$disk"
-  sudo chown 1000:1000 "$disk"
-  for _ in first-start second-start; do
-    "$MACHINE" start "$PREFIX-reach" --disk "$disk" >/dev/null
-    copy_images "$PREFIX-reach" "$UBUNTU"
-    options=$(docker exec "$PREFIX-reach" awk '$2 == "/home/rootless/.local/share/docker" { print $3 "," $4 "," }' /proc/mounts)
-    [[ "$options" == ext4,*nosuid,* ]]
-    [[ "$options" == *,nodev,* ]]
-    run docker exec -u rootless "$PREFIX-reach" head -c 1 /machine-data.img
-    [[ "$output" == *"No such file or directory"* ]]
-    run inside "$PREFIX-reach" run --rm --privileged -v /:/machine "$UBUNTU" head -c 1 /machine/machine-data.img
-    [[ "$output" == *"No such file or directory"* ]]
-    # A program such as sudo still works in a container of the machine.
-    run inside "$PREFIX-reach" run --rm "$UBUNTU" sh -c '
-      echo only-for-root > /file && chmod 600 /file && cp /bin/cat /cat && chmod 4755 /cat
-      setpriv --reuid 1234 --clear-groups /cat /file'
-    [ "$output" = only-for-root ]
-    "$MACHINE" end "$PREFIX-reach"
-  done
-}
-
-@test "a machine inside a machine names the reason when it cannot mount a disk file" {
-  local disk="$BATS_TEST_TMPDIR/disk.img" parent
-  truncate -s 256M "$disk"
-  mkfs.ext4 -q -F "$disk"
-  "$MACHINE" start "$PREFIX-outer" --range 465536 --hand "$REPOSITORY:/repository:ro" --hand "$disk:/disk.img" >/dev/null
-  parent=$(docker exec "$PREFIX-outer" cat /run/machine-cgroup-parent)
-  run docker exec -e DOCKER_HOST="$SOCKET" "$PREFIX-outer" sh /repository/machine/machine.sh start inner --cgroup "$parent/inner" --disk /disk.img
-  "$MACHINE" end "$PREFIX-outer"
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"machine: a disk file can be mounted only by real root of the computer, which a machine inside another machine does not have; hand its data in as a folder"* ]]
-}
-
-@test "a machine runs inside a machine, with its data on a disk file, Claude's Docker and a memory limit" {
-  # Only the computer itself can mount a disk file, so it hands the mounted
-  # folder through, and the folder belongs to the user of the outer machine.
-  local disk="$BATS_TEST_TMPDIR/disk.img" mounted="$BATS_FILE_TMPDIR/mounted"
-  mkdir -p "$mounted"
-  truncate -s 1G "$disk"
-  mkfs.ext4 -q -F "$disk"
-  sudo mount -o loop,nosuid,nodev "$disk" "$mounted"
-  sudo chown 1000:1000 "$mounted"
-  "$MACHINE" start "$PREFIX-outer" --range 465536 --hand "$REPOSITORY:/repository:ro" --hand "$mounted:/inner-data" >/dev/null
+@test "a machine runs inside a machine, with Claude's Docker and a memory limit" {
+  "$MACHINE" start "$PREFIX-outer" --range 465536 --hand "$REPOSITORY:/repository:ro" >/dev/null
   copy_images "$PREFIX-outer" "$BUSYBOX" "$UBUNTU"
-  local parent
-  parent=$(docker exec "$PREFIX-outer" cat /run/machine-cgroup-parent)
-  run docker exec -e DOCKER_HOST="$SOCKET" "$PREFIX-outer" sh /repository/machine/machine.sh start inner --cgroup "$parent/inner" --data /inner-data
+  inside "$PREFIX-outer" run --rm -v work:/work "$BUSYBOX" mkdir -p /work/chain/data
+  run start_inner_machine "$PREFIX-outer"
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = inner ]
-  run docker exec -e DOCKER_HOST="$SOCKET" "$PREFIX-outer" docker logs inner
+  run inside "$PREFIX-outer" logs inner
   [[ "$output" == *"control group parts for the inside: "*memory* ]]
   copy_images "$PREFIX-outer/inner" "$BUSYBOX"
   run inside "$PREFIX-outer/inner" run --rm "$BUSYBOX" echo ran
@@ -332,8 +244,37 @@ try_refused_calls() { # the arguments = the command that runs a program in the p
   run claude "$PREFIX-outer/inner" dev run --rm --memory 64m "$BUSYBOX" cat /sys/fs/cgroup/memory.max
   [ "$output" = 67108864 ]
   "$MACHINE" end "$PREFIX-outer"
-  sudo umount "$mounted"
   run docker ps -aq --filter "name=^$PREFIX-outer"
+  [ -z "$output" ]
+}
+
+@test "a container of a machine inside a machine is the same in the next one, and its data is deleted with the folder that holds it" {
+  # Every file with its kind, rights, owner, size, time, links and checksum.
+  local before after list='
+    cd / && find . -xdev ! -path "./etc/resolv.conf" ! -path "./etc/hosts" ! -path "./etc/hostname" -printf "%y %m %U:%G %s %T@ %n %p %l\n" | sort -k7
+    find . -xdev -type f ! -path "./etc/resolv.conf" ! -path "./etc/hosts" ! -path "./etc/hostname" -exec sha256sum {} + | sort -k2'
+  "$MACHINE" start "$PREFIX-chain" --range 465536 --hand "$REPOSITORY:/repository:ro" >/dev/null
+  copy_images "$PREFIX-chain" "$BUSYBOX"
+  inside "$PREFIX-chain" run --rm -v work:/work "$BUSYBOX" sh -c 'mkdir -p /work/chain/data && chown -R 1001:1001 /work/chain'
+  start_inner_machine "$PREFIX-chain" >/dev/null
+  copy_images "$PREFIX-chain/inner" "$UBUNTU"
+  inside "$PREFIX-chain/inner" run -d --name dev "$UBUNTU" sleep infinity >/dev/null
+  inside "$PREFIX-chain/inner" exec dev sh -c '
+    useradd -m claude && echo note >/home/claude/note && chown claude:claude /home/claude/note && chmod 640 /home/claude/note
+    ln /home/claude/note /home/claude/hard; ln -s note /home/claude/soft; cp /bin/cat /usr/local/bin/cat; chmod 4755 /usr/local/bin/cat; rm /etc/legal'
+  before=$(inside "$PREFIX-chain/inner" exec dev sh -c "$list")
+  inside "$PREFIX-chain" rm -f inner >/dev/null
+  start_inner_machine "$PREFIX-chain" >/dev/null
+  inside "$PREFIX-chain/inner" start dev >/dev/null
+  after=$(inside "$PREFIX-chain/inner" exec dev sh -c "$list")
+  [[ "$before" == *"/home/claude/hard"* ]]
+  [ "$before" = "$after" ]
+  inside "$PREFIX-chain" rm -f inner >/dev/null
+  run inside "$PREFIX-chain" run --rm --user 1001 -v work:/work "$BUSYBOX" rm -rf /work/chain
+  [ "$status" -ne 0 ]
+  run inside "$PREFIX-chain" run --rm -v work:/work "$BUSYBOX" sh -c 'rm -rf /work/chain && ls /work'
+  "$MACHINE" end "$PREFIX-chain"
+  [ "$status" -eq 0 ]
   [ -z "$output" ]
 }
 

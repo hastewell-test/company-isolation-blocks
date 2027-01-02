@@ -14,8 +14,6 @@
 # Options of "start":
 #   --data FOLDER            The data of its Docker lies in FOLDER of the level
 #                            below and is kept when the machine ends.
-#   --disk FILE              The data of its Docker lies in the file system
-#                            inside FILE of the level below.
 #   --hand FROM:TO[:ro]      Hands the folder FROM of the level below into the
 #                            machine at TO, read-only with ":ro".
 #   --hide TO                Hides the folder TO inside the machine behind an
@@ -98,14 +96,6 @@ start() {
         check_path "$1" "$2"
         [ -d "$2" ] || fail "the folder '$2' does not exist"
         options="$options -v $2:/home/rootless/.local/share/docker"
-        shift 2
-        ;;
-      --disk)
-        [ $# -ge 2 ] || fail "$1 needs a value"
-        check_path "$1" "$2"
-        [ -f "$2" ] || fail "the disk file '$2' does not exist"
-        options="$options -v $2:/machine-data.img"
-        inside="$inside --disk /machine-data.img"
         shift 2
         ;;
       --hand)

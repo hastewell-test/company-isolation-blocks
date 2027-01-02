@@ -20,7 +20,7 @@ machine/machine.sh end NAME
 machine/machine.sh list
 ```
 
-`start` prints the name when the Docker inside is ready. `end` stops everything inside and removes the machine. `list` shows every machine on this Docker, also one that a broken start or run left behind. A machine runs only once: when it has stopped, for example because the computer was switched off, end it and start a new one. What must stay is kept with `--data` or `--disk`.
+`start` prints the name when the Docker inside is ready. `end` stops everything inside and removes the machine. `list` shows every machine on this Docker, also one that a broken start or run left behind. A machine runs only once: when it has stopped, for example because the computer was switched off, end it and start a new one. What must stay is kept with `--data`.
 
 The Docker inside a machine is reached with:
 
@@ -31,7 +31,6 @@ docker exec -e DOCKER_HOST=unix:///run/user/1000/docker.sock NAME docker ...
 | Option | What it does |
 | --- | --- |
 | `--data FOLDER` | The data of the Docker inside lies in `FOLDER` of the computer, so that the next machine finds it. `FOLDER` must lie on a file system of Linux. A folder of Windows, as Docker Desktop shows it, does not work. |
-| `--disk FILE` | The data of the Docker inside lies in the file system inside `FILE`. The file must hold a file system, made by `mkfs.ext4`. The start puts it in place and takes the file itself away from the inside. So never hand in a folder that holds the file. It works only for a machine on the computer itself, and not for a machine inside another one. |
 | `--hand FROM:TO[:ro]` | Hands the folder `FROM` of the computer into the machine at `TO`, read-only with `:ro`. |
 | `--hide TO` | Hides the folder `TO` inside the machine behind an empty one. |
 | `--open PROTOCOL:PORT@ADDRESS` | Leaves one address and port of the computer or its network open, such as `tcp:3128@10.1.0.4`. |
@@ -39,6 +38,12 @@ docker exec -e DOCKER_HOST=unix:///run/user/1000/docker.sock NAME docker ...
 | `--cache REGISTRY=ADDRESS` | The Docker inside gets the images of `REGISTRY` through the image cache at `ADDRESS`, such as `docker.io=http://10.1.0.4:5000`. Name the cache as an opening too. |
 | `--range COUNT` | Gives the machine `COUNT` user numbers in place of 65536, so that a machine can run inside it. `COUNT` lies between 65536 and 999999999. |
 | `--cgroup PATH` | For a machine inside another machine: its control group, below the part that the outer machine names in `/run/machine-cgroup-parent`. |
+
+The files in the folder of `--data` belong to other user numbers, so an ordinary user cannot delete them. Root can, and so can a container of the Docker that started the machine:
+
+```sh
+docker run --rm -v PARENT:/parent busybox rm -rf /parent/FOLDER
+```
 
 A hide or a read-only folder holds only when it is given here, at the start of the machine.
 

@@ -8,12 +8,10 @@
 #
 # Usage:
 #   start.sh [--open PROTOCOL:PORT@ADDRESS]... [--close ADDRESS[/PREFIX]]...
-#            [--disk FILE] [--range COUNT] [--cgroup PATH]
+#            [--range COUNT] [--cgroup PATH]
 #            [--cache REGISTRY=ADDRESS]...
 #
 #   --open, --close  Passed to the network rule; see network-rule/rule.sh.
-#   --disk FILE      The data of the Docker lies in the file system inside
-#                    FILE, which is mounted over the data folder.
 #   --range COUNT    The user "rootless" gets COUNT subordinate user and
 #                    group numbers in place of the 65536 of the image, so that
 #                    a machine can run inside it.
@@ -47,7 +45,6 @@ say() {
 }
 
 rule_args=""
-disk=""
 range=""
 cgroup=""
 caches=""
@@ -69,11 +66,6 @@ while [ $# -gt 0 ]; do
         esac
       fi
       rule_args="$rule_args $1 $2"
-      shift 2
-      ;;
-    --disk)
-      [ $# -ge 2 ] || fail "--disk needs a value"
-      disk=$2
       shift 2
       ;;
     --cache)
@@ -138,33 +130,6 @@ find / -xdev -type f \( -perm -4000 -o -perm -2000 \) 2>/dev/null |
 # 4. The data folder. Only its top is handed to the user; what lies in it
 # stays as it is.
 mkdir -p "$data"
-if [ -n "$disk" ]; then
-  [ -f "$disk" ] || fail "the disk file '$disk' does not exist inside the machine"
-  # Real root sees every user number of the computer under its own number.
-  grep -Eq '^ *0 +0 +4294967295$' /proc/self/uid_map ||
-    fail "a disk file can be mounted only by real root of the computer, which a machine inside another machine does not have; hand its data in as a folder"
-  # The /dev of a container holds only the loop devices that existed when it
-  # started, and the kernel makes new ones when they are asked for. So the
-  # next free one is asked for, and its device file is made where it is
-  # missing. Only root may open it, because the kernel can give the same
-  # device to another machine. When that happens, the next one is taken.
-  tries=0
-  until mount -t ext4 -o loop,discard,nosuid,nodev "$disk" "$data" 2>/dev/null; do
-    tries=$((tries + 1))
-    [ "$tries" -le 20 ] || fail "the file system inside '$disk' could not be mounted"
-    sleep 0.2
-    device=$(losetup -f 2>/dev/null) || continue
-    if [ ! -e "$device" ]; then
-      numbers=$(cat "/sys/block/${device##*/}/dev") || continue
-      mknod -m 600 "$device" b "${numbers%:*}" "${numbers#*:}"
-    fi
-  done
-  # The user must not reach the file itself, whoever owns it on the level
-  # below, because root mounts again at the next start what lies in it. The loop
-  # device keeps the file open, so the mount of the file is only detached.
-  umount -l "$disk"
-  rm "$disk"
-fi
 chown "$user:$user" "$data"
 
 # 5. Subordinate user numbers for a machine inside this one.
