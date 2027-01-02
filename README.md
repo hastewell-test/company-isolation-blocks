@@ -45,6 +45,8 @@ The files in the folder of `--data` belong to user 1000 and to other user number
 docker run --rm -v /path/to:/parent busybox rm -rf /parent/data
 ```
 
+The start of a machine can make the Linux of the computer load a kernel module that it already has, for example for network rules. The module is gone after a restart of the computer.
+
 A hide or a read-only folder holds only when it is given here, at the start of the machine.
 
 An opening must not lie in `100.64.0.0/10`, because the networks inside the machine use that range. The start stops with a reason when it does. So a machine inside another machine cannot open an address in the networks of the outer one. Hand it a folder with a socket file instead, as [How the blocks work](docs/how-it-works.md) describes.
